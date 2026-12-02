@@ -127,7 +127,7 @@ async def test_navigation(
         )
         assert_resolve_index(expected_index)
 
-    # Change to new images and verify that next resets count to 0
+    # Change to new images and verify that next steps from the old position
     images = [
         image("media-source://mymedia/4"),
         image("media-source://mymedia/5"),
@@ -152,9 +152,9 @@ async def test_navigation(
         data,
         blocking=True,
     )
-    assert_resolve_index(0)
+    assert_resolve_index(2)
 
-    # Change to new images and verify that previous resets count to -1
+    # Change to new images and verify that previous steps from the old position
     images = [
         image("media-source://mymedia/7"),
         image("media-source://mymedia/8"),
@@ -179,7 +179,7 @@ async def test_navigation(
         data,
         blocking=True,
     )
-    assert_resolve_index(2)
+    assert_resolve_index(1)
 
     # Now there are no images, go to unavailable
     media_source_state.browse_results = {MOCK_MEDIA_DIR_URI_1: directory("My pictures")}
@@ -193,6 +193,92 @@ async def test_navigation(
 
     state = hass.states.get(DEFAULT_ENTITY_ID)
     assert state and state.state == STATE_UNAVAILABLE
+
+
+async def test_navigation_duplicate_image(
+    hass: HomeAssistant,
+    media_source_state: MediaSourceState,
+    mock_media_source: MediaSourceMocks,
+) -> None:
+    """Test that next and previous show an image once per list entry."""
+    images = [image("media-source://mymedia/1"), image("media-source://mymedia/2")]
+    media_source_state.browse_results = {
+        MOCK_MEDIA_DIR_URI_1: directory("My pictures", *images)
+    }
+    media_source_state.resolve_results = {
+        img.media_content_id: PlayMedia(url="", mime_type="image/png") for img in images
+    }
+    config_entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Random Image",
+        data={
+            "media": [
+                {
+                    "media_content_id": images[0].media_content_id,
+                    "media_content_type": "image/png",
+                },
+                {"media_content_id": MOCK_MEDIA_DIR_URI_1, "media_content_type": ""},
+            ]
+        },
+    )
+    await _setup_integration(hass, config_entry)
+
+    def current_image() -> str:
+        state = hass.states.get(DEFAULT_ENTITY_ID)
+        assert state
+        return state.attributes["current_media_id"]
+
+    wrap = {CollectionImageServiceArgument.WRAP: True}
+    await hass.services.async_call(
+        DOMAIN,
+        CollectionImageService.SELECT_FIRST,
+        {TargetKey.ENTITY_ID: DEFAULT_ENTITY_ID},
+        blocking=True,
+    )
+    seen = [current_image()]
+    for _ in range(3):
+        await hass.services.async_call(
+            DOMAIN,
+            CollectionImageService.SELECT_NEXT,
+            {TargetKey.ENTITY_ID: DEFAULT_ENTITY_ID, **wrap},
+            blocking=True,
+        )
+        seen.append(current_image())
+    for _ in range(3):
+        await hass.services.async_call(
+            DOMAIN,
+            CollectionImageService.SELECT_PREVIOUS,
+            {TargetKey.ENTITY_ID: DEFAULT_ENTITY_ID, **wrap},
+            blocking=True,
+        )
+        seen.append(current_image())
+
+    first, second = (img.media_content_id for img in images)
+    assert seen == [first, first, second, first, second, first, first]
+
+    # After select_image, next finds the position by the image ID.
+    other = "media-source://other/1"
+    media_source_state.resolve_results[other] = PlayMedia(url="", mime_type="image/png")
+    for selected, expected in ((second, first), (other, first)):
+        await hass.services.async_call(
+            DOMAIN,
+            CollectionImageService.SELECT_IMAGE,
+            {
+                TargetKey.ENTITY_ID: DEFAULT_ENTITY_ID,
+                CollectionImageServiceArgument.IMAGE: {
+                    "media_content_id": selected,
+                    "media_content_type": "image/png",
+                },
+            },
+            blocking=True,
+        )
+        await hass.services.async_call(
+            DOMAIN,
+            CollectionImageService.SELECT_NEXT,
+            {TargetKey.ENTITY_ID: DEFAULT_ENTITY_ID, **wrap},
+            blocking=True,
+        )
+        assert current_image() == expected
 
 
 async def test_first_unavailable(

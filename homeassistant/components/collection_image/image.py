@@ -61,6 +61,9 @@ class CollectionImageImageEntity(ImageEntity):
 
     path: Path | None
     _current_image_id: str | None = None
+    # The same image can be in the list more than once, so navigation tracks
+    # the position. None means the position is unknown and the ID is used.
+    _current_index: int | None = None
 
     def __init__(
         self,
@@ -134,12 +137,7 @@ class CollectionImageImageEntity(ImageEntity):
         if not images:
             self.set_unavailable()
 
-        # A picked image can also be in a picked directory. Navigation looks
-        # up the current image by ID, so each ID must appear only once.
-        unique: dict[str, BrowseMedia] = {}
-        for image in images:
-            unique.setdefault(image.media_content_id, image)
-        return list(unique.values())
+        return images
 
     async def get_random_image(self) -> None:
         """Update the image entity with a random image from the source media."""
@@ -157,6 +155,7 @@ class CollectionImageImageEntity(ImageEntity):
                 filtered = filtered_new
 
         child = random.choice(filtered)
+        self._current_index = None
         self._attr_available = True
         await self.update_image(child.media_content_id)
 
@@ -178,6 +177,7 @@ class CollectionImageImageEntity(ImageEntity):
 
     async def select_image(self, image: dict[str, Any]) -> None:
         """Select a specific image."""
+        self._current_index = None
         await self.update_image(image["media_content_id"])
 
     async def _get_image_at_position(self, position: Literal[0, -1]) -> None:
@@ -185,7 +185,8 @@ class CollectionImageImageEntity(ImageEntity):
 
         filtered = await self.get_valid_images()
 
-        child = filtered[position]
+        self._current_index = position % len(filtered)
+        child = filtered[self._current_index]
         self._attr_available = True
         await self.update_image(child.media_content_id)
 
@@ -196,23 +197,28 @@ class CollectionImageImageEntity(ImageEntity):
 
         filtered = await self.get_valid_images()
 
-        current_index = next(
-            (
-                i
-                for i, item in enumerate(filtered)
-                if item.media_content_id == self._current_image_id
-            ),
-            None,
-        )
+        last_index = len(filtered) - 1
+        current_index = self._current_index
         if current_index is None:
-            new_index = -1 if reverse else 0
+            current_index = next(
+                (
+                    i
+                    for i, item in enumerate(filtered)
+                    if item.media_content_id == self._current_image_id
+                ),
+                None,
+            )
+        if current_index is None:
+            new_index = last_index if reverse else 0
         else:
-            new_index = current_index + (-1 if reverse else 1)
+            # The list can shrink when a directory changes.
+            new_index = min(current_index, last_index) + (-1 if reverse else 1)
             if new_index < 0:
-                new_index = -1 if wrap else 0
-            elif new_index >= len(filtered):
-                new_index = 0 if wrap else (len(filtered) - 1)
+                new_index = last_index if wrap else 0
+            elif new_index > last_index:
+                new_index = 0 if wrap else last_index
 
+        self._current_index = new_index
         child = filtered[new_index]
         self._attr_available = True
         await self.update_image(child.media_content_id)
