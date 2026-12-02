@@ -128,6 +128,10 @@ async def test_image(
             [MOCK_MEDIA_IMAGE_URI_2, MOCK_MEDIA_DIR_URI_1],
             [MOCK_MEDIA_IMAGE_URI_2, MOCK_MEDIA_IMAGE_URI_1],
         ),
+        (
+            [MOCK_MEDIA_DIR_URI_2, MOCK_MEDIA_IMAGE_URI_3],
+            [MOCK_MEDIA_IMAGE_URI_2, MOCK_MEDIA_IMAGE_URI_3, MOCK_MEDIA_IMAGE_URI_4],
+        ),
     ],
 )
 async def test_image_multi(

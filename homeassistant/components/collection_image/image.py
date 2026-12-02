@@ -134,7 +134,12 @@ class CollectionImageImageEntity(ImageEntity):
         if not images:
             self.set_unavailable()
 
-        return images
+        # A picked image can also be in a picked directory. Navigation looks
+        # up the current image by ID, so each ID must appear only once.
+        unique: dict[str, BrowseMedia] = {}
+        for image in images:
+            unique.setdefault(image.media_content_id, image)
+        return list(unique.values())
 
     async def get_random_image(self) -> None:
         """Update the image entity with a random image from the source media."""
