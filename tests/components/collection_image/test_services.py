@@ -347,6 +347,34 @@ async def test_select_image(
     assert state.attributes["current_media_id"] == MOCK_MEDIA_IMAGE_URI_2
 
 
+async def test_select_image_empty_list(
+    hass: HomeAssistant,
+    config_entry: MockConfigEntry,
+    media_source_state: MediaSourceState,
+    mock_media_source: MediaSourceMocks,
+) -> None:
+    """Test that select_image shows the image when the list is empty."""
+    await _setup_integration(hass, config_entry)
+    media_source_state.browse_results[MOCK_MEDIA_DIR_URI_1] = directory("Empty")
+
+    await hass.services.async_call(
+        DOMAIN,
+        CollectionImageService.SELECT_IMAGE,
+        {
+            TargetKey.ENTITY_ID: DEFAULT_ENTITY_ID,
+            CollectionImageServiceArgument.IMAGE: {
+                "media_content_id": MOCK_MEDIA_IMAGE_URI_2,
+                "media_content_type": "image/png",
+            },
+        },
+        blocking=True,
+    )
+
+    state = hass.states.get(DEFAULT_ENTITY_ID)
+    assert state and state.state not in (STATE_UNAVAILABLE, STATE_UNKNOWN)
+    assert state.attributes["current_media_id"] == MOCK_MEDIA_IMAGE_URI_2
+
+
 async def test_select_image_invalid_media_type(
     hass: HomeAssistant,
     config_entry: MockConfigEntry,

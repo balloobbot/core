@@ -92,7 +92,7 @@ class CollectionImageImageEntity(ImageEntity):
             translation_placeholders={"entity": self.entity_id},
         )
 
-    async def get_valid_images(self) -> list[BrowseMedia]:
+    async def get_valid_images(self, *, allow_empty: bool = False) -> list[BrowseMedia]:
         """Get all images from the configured directories and images."""
 
         images: list[BrowseMedia] = []
@@ -134,7 +134,7 @@ class CollectionImageImageEntity(ImageEntity):
                     media_content_id,
                 )
 
-        if not images:
+        if not images and not allow_empty:
             self.set_unavailable()
 
         return images
@@ -177,9 +177,10 @@ class CollectionImageImageEntity(ImageEntity):
 
     async def select_image(self, image: dict[str, Any]) -> None:
         """Select a specific image."""
-        filtered = await self.get_valid_images()
-        # The image does not have to be in the list. Next then starts at the
-        # first image.
+        # The selected image overrides the list, so it does not have to be in
+        # the list and the list can be empty. Next then starts at the first
+        # image.
+        filtered = await self.get_valid_images(allow_empty=True)
         self._current_index = next(
             (
                 i
