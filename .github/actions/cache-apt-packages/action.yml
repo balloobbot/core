@@ -29,7 +29,7 @@ runs:
       shell: bash
       run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
     - name: Install apt packages via cache
-      uses: awalsh128/cache-apt-pkgs-action@009d70260b0f2e115cfa77447f8bd04c8e797064 # v2.0.0
+      uses: awalsh128/cache-apt-pkgs-action@d115f07a8bcc8bc3026f1ccbc9472f0782759e60 # v2.0.2-rc.1
       with:
         packages: ${{ inputs.packages }}
         version: ${{ inputs.version }}
