@@ -1,6 +1,7 @@
 {
   "domain": "script",
   "name": "Scripts",
+  "after_dependencies": ["config"],
   "codeowners": ["@home-assistant/core"],
   "dependencies": ["blueprint", "trace"],
   "documentation": "https://www.home-assistant.io/integrations/script",

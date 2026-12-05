@@ -1,11 +1,15 @@
 """Tests for the script LLM tools platform."""
 
+from collections.abc import AsyncGenerator
+import re
+from typing import Any
 from unittest.mock import patch
 
 import probatio
 import pytest
 
-from homeassistant.components import llm as llm_component
+from homeassistant.components import config, llm as llm_component
+from homeassistant.components.config import script as config_script
 from homeassistant.components.homeassistant.exposed_entities import async_expose_entity
 from homeassistant.components.script import llm as script_llm
 from homeassistant.core import Context, HomeAssistant
@@ -19,6 +23,8 @@ from homeassistant.helpers import (
 )
 from homeassistant.setup import async_setup_component
 from homeassistant.util.json import JsonObjectType
+
+from tests.components.config.conftest import mock_config_store
 
 ENTITY_ID = "script.test_script"
 
@@ -290,3 +296,266 @@ async def test_get_config_of_blueprint_script(hass: HomeAssistant) -> None:
 
     assert hass.states.get("script.from_blueprint").state == "off"
     assert result.data["config"] == {"use_blueprint": use_blueprint}
+
+
+STORED_SCRIPTS = {
+    "wake_up": {
+        "alias": "Wake up",
+        "sequence": [{"action": "light.turn_on", "target": {"area_id": "bedroom"}}],
+    }
+}
+
+
+@pytest.fixture
+async def scripts_yaml(hass: HomeAssistant) -> AsyncGenerator[dict[str, Any]]:
+    """Set up the script editor with a script in scripts.yaml and load it."""
+    with mock_config_store({"scripts.yaml": STORED_SCRIPTS}) as store:
+        with patch.object(config, "SECTIONS", [config_script]):
+            assert await async_setup_component(hass, "config", {})
+        await hass.services.async_call("script", "reload", blocking=True)
+        yield store
+
+
+async def _call_tool(
+    hass: HomeAssistant, tool: llm.Tool, tool_args: JsonObjectType
+) -> JsonObjectType:
+    """Call the tool and return its result."""
+    result = await tool.async_call(
+        hass, llm.ToolInput(tool.name, tool_args), _llm_context()
+    )
+    assert result.error is False
+    return result.data
+
+
+@pytest.mark.usefixtures("scripts_yaml")
+async def test_home_assistant_api_tools_with_editor(hass: HomeAssistant) -> None:
+    """Test the tools that change scripts need the script editor."""
+    tools = script_llm.async_get_tools(hass, _llm_context(), llm.LLM_API_HOME_ASSISTANT)
+    assert tools is not None
+    assert [tool.name for tool in tools.tools] == [
+        "script__list_scripts",
+        "script__get_config",
+        "script__create_script",
+        "script__update_script",
+        "script__delete_script",
+    ]
+
+
+async def test_create_script(hass: HomeAssistant, scripts_yaml: dict[str, Any]) -> None:
+    """Test creating a script stores it, loads it, and makes its ID from the alias."""
+    script_config = {
+        "alias": "Good night",
+        "mode": "restart",
+        "sequence": [{"action": "light.turn_off", "target": {"floor_id": "upstairs"}}],
+    }
+
+    result = await _call_tool(
+        hass, script_llm.CreateScriptTool(), {"config": script_config}
+    )
+
+    assert result == {
+        "script_id": "good_night",
+        "entity_id": "script.good_night",
+        "state": "off",
+    }
+    assert scripts_yaml["scripts.yaml"] == {
+        **STORED_SCRIPTS,
+        "good_night": script_config,
+    }
+    assert hass.states.get("script.good_night").name == "Good night"
+
+
+@pytest.mark.usefixtures("scripts_yaml")
+async def test_create_script_id_in_use(hass: HomeAssistant) -> None:
+    """Test an ID made from the alias is unique and a given ID must be free."""
+    tool = script_llm.CreateScriptTool()
+    script_config = {"alias": "Wake up", "sequence": []}
+
+    result = await _call_tool(hass, tool, {"config": script_config})
+    assert result["entity_id"] == "script.wake_up_2"
+
+    result = await _call_tool(
+        hass, tool, {"config": script_config, "script_id": "morning"}
+    )
+    assert result["entity_id"] == "script.morning"
+
+    # The first is stored, the second is defined in configuration.yaml
+    for script_id in ("morning", "test_script"):
+        with pytest.raises(HomeAssistantError, match="exists"):
+            await _call_tool(
+                hass, tool, {"config": script_config, "script_id": script_id}
+            )
+
+
+@pytest.mark.parametrize(
+    ("tool_args", "error", "match"),
+    [
+        ({"config": {"sequence": []}}, HomeAssistantError, "Set an alias"),
+        ({"config": {"alias": "A"}, "script_id": "Not A Slug"}, probatio.Invalid, None),
+        (
+            {"config": {"alias": "A", "sequence": []}, "script_id": "turn_on"},
+            HomeAssistantError,
+            "must not be one of",
+        ),
+        (
+            {
+                "config": {
+                    "alias": "A",
+                    "mode": "sometimes",
+                    "sequence": [{"action": "not an action"}, {"delay": "soon"}],
+                }
+            },
+            HomeAssistantError,
+            r"(?s)mode.*sequence.*0.*sequence.*1",
+        ),
+    ],
+)
+async def test_create_script_invalid(
+    hass: HomeAssistant,
+    scripts_yaml: dict[str, Any],
+    tool_args: JsonObjectType,
+    error: type[Exception],
+    match: str | None,
+) -> None:
+    """Test an invalid script is not stored and all its errors are returned."""
+    with pytest.raises(error, match=match):
+        await _call_tool(hass, script_llm.CreateScriptTool(), tool_args)
+
+    assert scripts_yaml["scripts.yaml"] == STORED_SCRIPTS
+
+
+async def test_update_script(
+    hass: HomeAssistant,
+    entity_registry: er.EntityRegistry,
+    scripts_yaml: dict[str, Any],
+) -> None:
+    """Test updating a script replaces its configuration, also after a rename."""
+    entity_registry.async_update_entity(
+        "script.wake_up", new_entity_id="script.morning"
+    )
+    await hass.async_block_till_done()
+    script_config = {"alias": "Morning", "sequence": [{"delay": {"seconds": 1}}]}
+
+    result = await _call_tool(
+        hass,
+        script_llm.UpdateScriptTool(),
+        {"entity_id": "script.morning", "config": script_config},
+    )
+
+    assert result == {
+        "script_id": "wake_up",
+        "entity_id": "script.morning",
+        "state": "off",
+    }
+    assert scripts_yaml["scripts.yaml"] == {"wake_up": script_config}
+    assert hass.states.get("script.morning").name == "Morning"
+
+
+@pytest.mark.parametrize(
+    ("tool", "tool_args"),
+    [
+        (script_llm.UpdateScriptTool(), {"config": {"alias": "A", "sequence": []}}),
+        (script_llm.DeleteScriptTool(), {}),
+    ],
+)
+@pytest.mark.parametrize(
+    ("entity_id", "error", "match"),
+    [
+        ("script.unknown", HomeAssistantError, "not found"),
+        # Defined in configuration.yaml
+        ("script.test_script", HomeAssistantError, "can't be changed"),
+        ("scene.wake_up", probatio.Invalid, None),
+    ],
+)
+async def test_change_script_not_stored(
+    hass: HomeAssistant,
+    scripts_yaml: dict[str, Any],
+    tool: llm.Tool,
+    tool_args: JsonObjectType,
+    entity_id: str,
+    error: type[Exception],
+    match: str | None,
+) -> None:
+    """Test only a script which is in scripts.yaml can be changed or deleted."""
+    with pytest.raises(error, match=match):
+        await _call_tool(hass, tool, {"entity_id": entity_id, **tool_args})
+
+    assert scripts_yaml["scripts.yaml"] == STORED_SCRIPTS
+    assert hass.states.get("script.test_script") is not None
+
+
+async def test_update_script_invalid(
+    hass: HomeAssistant, scripts_yaml: dict[str, Any]
+) -> None:
+    """Test an invalid configuration does not replace the stored one."""
+    with pytest.raises(HomeAssistantError, match="sequence"):
+        await _call_tool(
+            hass,
+            script_llm.UpdateScriptTool(),
+            {"entity_id": "script.wake_up", "config": {"alias": "Wake up"}},
+        )
+
+    assert scripts_yaml["scripts.yaml"] == STORED_SCRIPTS
+
+
+async def test_delete_script(
+    hass: HomeAssistant,
+    entity_registry: er.EntityRegistry,
+    scripts_yaml: dict[str, Any],
+) -> None:
+    """Test deleting a script removes it and returns its configuration."""
+    result = await _call_tool(
+        hass, script_llm.DeleteScriptTool(), {"entity_id": "script.wake_up"}
+    )
+
+    assert result == {
+        "entity_id": "script.wake_up",
+        "deleted_config": STORED_SCRIPTS["wake_up"],
+    }
+    assert scripts_yaml["scripts.yaml"] == {}
+    assert entity_registry.async_get("script.wake_up") is None
+    assert hass.states.get("script.wake_up") is None
+
+
+@pytest.mark.usefixtures("scripts_yaml")
+async def test_create_script_not_loaded(hass: HomeAssistant) -> None:
+    """Test the result tells when the stored script is not loaded."""
+    with (
+        patch(
+            "homeassistant.components.config.script.async_validate_config_item",
+            return_value=None,
+        ),
+        patch.object(
+            script_llm.er.EntityRegistry, "async_get_entity_id", return_value=None
+        ),
+    ):
+        result = await _call_tool(
+            hass,
+            script_llm.CreateScriptTool(),
+            {"config": {"alias": "A", "sequence": []}, "script_id": "new"},
+        )
+
+    assert result["script_id"] == "new"
+    assert "entity_id" not in result
+    assert "not loaded" in result["warning"]
+
+
+@pytest.mark.usefixtures("scripts_yaml")
+async def test_guide(hass: HomeAssistant) -> None:
+    """Test the guide is offered and names only tools that exist."""
+    assert await async_setup_component(hass, "search", {})
+
+    tools = await llm_component.async_get_tools(
+        hass, _llm_context(), llm.LLM_API_HOME_ASSISTANT
+    )
+    assert [guide.topic for guide in tools.guides] == ["scripts"]
+    tool = tools.tools[-1]
+    assert tool.name == "llm__get_guide"
+    result = await tool.async_call(
+        hass, llm.ToolInput(tool.name, {"topic": "scripts"}), _llm_context()
+    )
+    guide = result.data["guide"]
+    assert guide.startswith("# Scripts\n")
+    assert set(re.findall(r"`(\w+__\w+)`", guide)) <= {
+        tool.name for tool in tools.tools
+    }
