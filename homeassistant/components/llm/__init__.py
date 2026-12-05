@@ -1,6 +1,6 @@
 """The LLM integration."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import logging
 from typing import Protocol, override
 
@@ -25,6 +25,7 @@ from homeassistant.util.hass_dict import HassKey
 
 from . import flow
 from .const import DOMAIN
+from .guide import GetGuideTool, LLMGuide
 from .websocket_api import async_setup as async_setup_ws_api
 
 _LOGGER = logging.getLogger(__name__)
@@ -39,6 +40,7 @@ DATA_PLATFORMS: HassKey[LazyIntegrationPlatforms[LLMToolsPlatformProtocol]] = Ha
 
 __all__ = [
     "DOMAIN",
+    "LLMGuide",
     "LLMTools",
     "flow",
 ]
@@ -46,10 +48,15 @@ __all__ = [
 
 @dataclass(slots=True)
 class LLMTools:
-    """Tools and an optional prompt fragment contributed by a platform."""
+    """Tools, an optional prompt fragment and guides contributed by a platform.
+
+    The LLM always gets the prompt. It gets a guide when it asks for it with
+    the tool that is added when there are guides.
+    """
 
     tools: list[Tool]
     prompt: str | None = None
+    guides: list[LLMGuide] = field(default_factory=list)
 
 
 class LLMToolsPlatformProtocol(Protocol):
@@ -92,6 +99,7 @@ async def async_get_tools(
 
     tools: list[Tool] = []
     prompts: list[str] = []
+    guides: list[LLMGuide] = []
     # Sort by domain so the tool and prompt order is independent of load order.
     for domain, platform in sorted(platforms.items()):
         try:
@@ -105,7 +113,12 @@ async def async_get_tools(
         tools.extend(result.tools)
         if result.prompt:
             prompts.append(result.prompt)
-    return LLMTools(tools=tools, prompt="\n".join(prompts) if prompts else None)
+        guides.extend(result.guides)
+    if guides:
+        tools.append(GetGuideTool(guides))
+    return LLMTools(
+        tools=tools, prompt="\n".join(prompts) if prompts else None, guides=guides
+    )
 
 
 @callback

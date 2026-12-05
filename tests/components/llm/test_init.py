@@ -1,12 +1,19 @@
 """Tests for the LLM integration."""
 
 import logging
+from pathlib import Path
 from unittest.mock import Mock, patch
 
+import probatio
 import pytest
 from pytest_homeassistant.common import MockUser, mock_platform
 
-from homeassistant.components.llm import DATA_PLATFORMS, LLMTools, async_get_tools
+from homeassistant.components.llm import (
+    DATA_PLATFORMS,
+    LLMGuide,
+    LLMTools,
+    async_get_tools,
+)
 from homeassistant.core import Context, HomeAssistant
 from homeassistant.exceptions import Unauthorized
 from homeassistant.helpers import frame, llm
@@ -115,6 +122,45 @@ async def test_get_tools_merges_sorted(
         "tool_b",
     ]
     assert result.prompt == "prompt a\nprompt b"
+
+
+async def test_get_tools_guides(
+    hass: HomeAssistant, llm_context: llm.LLMContext, tmp_path: Path
+) -> None:
+    """Test that guides add a tool which returns the guide on a topic."""
+    path_a = tmp_path / "a.md"
+    path_a.write_text("# Guide A\n", "utf-8")
+    path_b = tmp_path / "b.md"
+    path_b.write_text("# Guide B\n", "utf-8")
+    guide_a = LLMGuide(topic="topic_a", description="About A.", path=path_a)
+    guide_b = LLMGuide(topic="topic_b", description="About B.", path=path_b)
+    _mock_tools_platform(hass, "test_b", LLMTools(tools=[], guides=[guide_b]))
+    _mock_tools_platform(
+        hass, "test_a", LLMTools(tools=[_StubTool("tool_a")], guides=[guide_a])
+    )
+
+    assert await async_setup_component(hass, "llm", {})
+
+    result = await async_get_tools(hass, llm_context, "assist")
+    assert result.guides == [guide_a, guide_b]
+    assert [tool.name for tool in result.tools] == [
+        "llm__GetDateTime",
+        "tool_a",
+        "llm__get_guide",
+    ]
+    tool = result.tools[-1]
+    assert tool.description.endswith(
+        "The topics are:\n- topic_a: About A.\n- topic_b: About B."
+    )
+
+    tool_input = llm.ToolInput(tool_name=tool.name, tool_args={"topic": "topic_b"})
+    assert await tool.async_call(hass, tool_input, llm_context) == llm.ToolResult(
+        data={"topic": "topic_b", "guide": "# Guide B\n"}
+    )
+
+    tool_input = llm.ToolInput(tool_name=tool.name, tool_args={"topic": "topic_c"})
+    with pytest.raises(probatio.Invalid):
+        await tool.async_call(hass, tool_input, llm_context)
 
 
 async def test_get_tools_skips_none_platform(
