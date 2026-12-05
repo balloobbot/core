@@ -1,16 +1,24 @@
 """Tests for the scene LLM tools."""
 
-from unittest.mock import patch
+from collections.abc import AsyncGenerator
+import re
+from typing import Any
+from unittest.mock import ANY, patch
 
 import probatio
 import pytest
 from pytest_homeassistant.common import MockUser
 
+from homeassistant.components import config, llm as llm_component
+from homeassistant.components.config import scene as config_scene
 from homeassistant.components.scene import DOMAIN, Scene
 from homeassistant.components.scene.const import DATA_COMPONENT
 from homeassistant.components.scene.llm import (
+    CreateSceneTool,
+    DeleteSceneTool,
     GetConfigTool,
     ListScenesTool,
+    UpdateSceneTool,
     async_get_tools,
 )
 from homeassistant.const import STATE_UNAVAILABLE
@@ -25,6 +33,8 @@ from homeassistant.helpers import (
 )
 from homeassistant.setup import async_setup_component
 from homeassistant.util.json import JsonObjectType
+
+from tests.components.config.conftest import mock_config_store
 
 EXPECTED_SCENES = [
     {"entity_id": "scene.bedtime", "name": "Bedtime", "last_activated": None},
@@ -264,3 +274,341 @@ async def test_get_config_not_found(
         await tool.async_call(
             hass, llm.ToolInput(tool.name, {"entity_id": entity_id}), llm_context
         )
+
+
+STORED_SCENES = [
+    {
+        "id": "movie",
+        "name": "Movie night",
+        "icon": "mdi:movie",
+        "entities": {
+            "light.tv": {"state": "on", "brightness": 50},
+            "light.ceiling": "off",
+        },
+        "metadata": {"light.tv": {"entity_only": True}},
+    },
+    {"id": "bedtime", "name": "Bedtime", "entities": {"light.tv": "off"}},
+]
+
+
+@pytest.fixture
+async def scenes_yaml(hass: HomeAssistant) -> AsyncGenerator[dict[str, Any]]:
+    """Set up the scene editor with the scenes of scenes.yaml loaded."""
+    with mock_config_store({"scenes.yaml": STORED_SCENES}) as store:
+        assert await async_setup_component(hass, DOMAIN, {DOMAIN: STORED_SCENES})
+        with patch.object(config, "SECTIONS", [config_scene]):
+            assert await async_setup_component(hass, "config", {})
+        await hass.async_block_till_done()
+        yield store
+
+
+async def _call_tool(
+    hass: HomeAssistant,
+    llm_context: llm.LLMContext,
+    tool: llm.Tool,
+    tool_args: JsonObjectType,
+) -> JsonObjectType:
+    """Call the tool and return its result."""
+    result = await tool.async_call(
+        hass, llm.ToolInput(tool.name, tool_args), llm_context
+    )
+    assert result.error is False
+    return result.data
+
+
+@pytest.mark.usefixtures("scenes_yaml")
+async def test_async_get_tools_with_editor(
+    hass: HomeAssistant, llm_context: llm.LLMContext
+) -> None:
+    """Test the tools that change scenes need the scene editor."""
+    tools = async_get_tools(hass, llm_context, llm.LLM_API_HOME_ASSISTANT)
+    assert tools is not None
+    assert [tool.name for tool in tools.tools] == [
+        "scene__list_scenes",
+        "scene__get_config",
+        "scene__create_scene",
+        "scene__update_scene",
+        "scene__delete_scene",
+    ]
+
+
+async def test_create_scene(
+    hass: HomeAssistant, llm_context: llm.LLMContext, scenes_yaml: dict[str, Any]
+) -> None:
+    """Test creating a scene from given states and from current states."""
+    hass.states.async_set("light.desk", "on", {"brightness": 200, "state": "attribute"})
+    new_config = {
+        "id": ANY,
+        "name": "Work",
+        "icon": "mdi:desk",
+        "entities": {
+            "light.tv": "off",
+            "light.desk": {"state": "on", "brightness": 200},
+        },
+        "metadata": {
+            "light.tv": {"entity_only": True},
+            "light.desk": {"entity_only": True},
+        },
+    }
+
+    result = await _call_tool(
+        hass,
+        llm_context,
+        CreateSceneTool(),
+        {
+            "name": "Work",
+            "icon": "mdi:desk",
+            "entities": {"light.tv": "off"},
+            "snapshot_entities": ["light.desk"],
+        },
+    )
+
+    assert result == {"entity_id": "scene.work", "config": new_config}
+    assert scenes_yaml["scenes.yaml"] == [*STORED_SCENES, new_config]
+    state = hass.states.get("scene.work")
+    assert state.attributes["id"] == scenes_yaml["scenes.yaml"][2]["id"]
+    assert state.attributes["entity_id"] == ["light.tv", "light.desk"]
+
+
+@pytest.mark.parametrize(
+    ("tool_args", "error", "match"),
+    [
+        ({"name": "Empty"}, HomeAssistantError, "Set entities or snapshot_entities"),
+        (
+            {"name": "Unknown", "snapshot_entities": ["light.unknown"]},
+            HomeAssistantError,
+            "'light.unknown' not found",
+        ),
+        (
+            {"name": "Invalid", "entities": {"light.tv": 5, "not an entity": "on"}},
+            HomeAssistantError,
+            "entities",
+        ),
+        ({"name": "", "entities": {"light.tv": "on"}}, probatio.Invalid, None),
+        (
+            {"name": "A", "icon": "movie", "entities": {"light.tv": "on"}},
+            probatio.Invalid,
+            None,
+        ),
+    ],
+)
+async def test_create_scene_invalid(
+    hass: HomeAssistant,
+    llm_context: llm.LLMContext,
+    scenes_yaml: dict[str, Any],
+    tool_args: JsonObjectType,
+    error: type[Exception],
+    match: str | None,
+) -> None:
+    """Test an invalid scene is not stored."""
+    with pytest.raises(error, match=match):
+        await _call_tool(hass, llm_context, CreateSceneTool(), tool_args)
+
+    assert scenes_yaml["scenes.yaml"] == STORED_SCENES
+
+
+async def test_update_scene_settings(
+    hass: HomeAssistant,
+    llm_context: llm.LLMContext,
+    entity_registry: er.EntityRegistry,
+    scenes_yaml: dict[str, Any],
+) -> None:
+    """Test only the given settings change, also after a rename of the entity."""
+    entity_registry.async_update_entity(
+        "scene.movie_night", new_entity_id="scene.cinema"
+    )
+    await hass.async_block_till_done()
+    new_config = {**STORED_SCENES[0], "name": "Cinema"}
+    del new_config["icon"]
+
+    result = await _call_tool(
+        hass,
+        llm_context,
+        UpdateSceneTool(),
+        {"entity_id": "scene.cinema", "name": "Cinema", "icon": None},
+    )
+
+    assert result == {"entity_id": "scene.cinema", "config": new_config}
+    assert scenes_yaml["scenes.yaml"] == [new_config, STORED_SCENES[1]]
+    assert hass.states.get("scene.cinema").name == "Cinema"
+    assert hass.states.get("scene.bedtime") is not None
+
+
+async def test_update_scene_entities(
+    hass: HomeAssistant, llm_context: llm.LLMContext, scenes_yaml: dict[str, Any]
+) -> None:
+    """Test the given entities replace all entities and a snapshot is added."""
+    hass.states.async_set("light.ceiling", "on", {"brightness": 10})
+    hass.states.async_set("light.desk", "off")
+    tool = UpdateSceneTool()
+
+    result = await _call_tool(
+        hass,
+        llm_context,
+        tool,
+        {"entity_id": "scene.movie_night", "snapshot_entities": ["light.desk"]},
+    )
+
+    assert result["config"]["entities"] == {
+        **STORED_SCENES[0]["entities"],
+        "light.desk": {"state": "off"},
+    }
+    # The scene editor lists light.ceiling with its device, that must not change
+    assert result["config"]["metadata"] == {
+        "light.tv": {"entity_only": True},
+        "light.desk": {"entity_only": True},
+    }
+
+    result = await _call_tool(
+        hass,
+        llm_context,
+        tool,
+        {
+            "entity_id": "scene.movie_night",
+            "entities": {"light.lamp": "on"},
+            "snapshot_entities": ["light.ceiling"],
+        },
+    )
+
+    assert result["config"] == {
+        "id": "movie",
+        "name": "Movie night",
+        "icon": "mdi:movie",
+        "entities": {
+            "light.lamp": "on",
+            "light.ceiling": {"state": "on", "brightness": 10},
+        },
+        "metadata": {"light.lamp": {"entity_only": True}},
+    }
+    assert scenes_yaml["scenes.yaml"] == [result["config"], STORED_SCENES[1]]
+    assert hass.states.get("scene.movie_night").attributes["entity_id"] == [
+        "light.lamp",
+        "light.ceiling",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("tool", "tool_args"),
+    [(UpdateSceneTool(), {"name": "New name"}), (DeleteSceneTool(), {})],
+)
+@pytest.mark.parametrize(
+    ("entity_id", "error", "match"),
+    [
+        ("scene.unknown", HomeAssistantError, "not found"),
+        ("scene.no_id", HomeAssistantError, "has no ID"),
+        ("scene.in_yaml", HomeAssistantError, "defined in YAML"),
+        ("scene.from_hue", HomeAssistantError, "comes from the hue integration"),
+        ("script.movie_night", probatio.Invalid, None),
+    ],
+)
+async def test_change_scene_not_stored(
+    hass: HomeAssistant,
+    llm_context: llm.LLMContext,
+    entity_registry: er.EntityRegistry,
+    scenes_yaml: dict[str, Any],
+    tool: llm.Tool,
+    tool_args: JsonObjectType,
+    entity_id: str,
+    error: type[Exception],
+    match: str | None,
+) -> None:
+    """Test only a scene which is in scenes.yaml can be changed or deleted."""
+    hass.states.async_set("scene.no_id", "unknown")
+    entity_registry.async_get_or_create(
+        DOMAIN, "homeassistant", "in_yaml", suggested_object_id="in_yaml"
+    )
+    entity_registry.async_get_or_create(
+        DOMAIN, "hue", "1234", suggested_object_id="from_hue"
+    )
+
+    with pytest.raises(error, match=match):
+        await _call_tool(hass, llm_context, tool, {"entity_id": entity_id, **tool_args})
+
+    assert scenes_yaml["scenes.yaml"] == STORED_SCENES
+
+
+async def test_delete_scene(
+    hass: HomeAssistant,
+    llm_context: llm.LLMContext,
+    entity_registry: er.EntityRegistry,
+    scenes_yaml: dict[str, Any],
+) -> None:
+    """Test deleting a scene removes it and returns its configuration."""
+    result = await _call_tool(
+        hass, llm_context, DeleteSceneTool(), {"entity_id": "scene.movie_night"}
+    )
+
+    assert result == {
+        "entity_id": "scene.movie_night",
+        "deleted_config": STORED_SCENES[0],
+    }
+    assert scenes_yaml["scenes.yaml"] == [STORED_SCENES[1]]
+    assert entity_registry.async_get("scene.movie_night") is None
+    assert hass.states.get("scene.movie_night") is None
+    assert hass.states.get("scene.bedtime") is not None
+
+
+async def test_update_scene_disabled(
+    hass: HomeAssistant,
+    llm_context: llm.LLMContext,
+    entity_registry: er.EntityRegistry,
+    scenes_yaml: dict[str, Any],
+) -> None:
+    """Test a scene with a disabled entity is stored without a wait for its state."""
+    entity_registry.async_update_entity(
+        "scene.bedtime", disabled_by=er.RegistryEntryDisabler.USER
+    )
+    await hass.async_block_till_done()
+
+    result = await _call_tool(
+        hass,
+        llm_context,
+        UpdateSceneTool(),
+        {"entity_id": "scene.bedtime", "name": "Sleep"},
+    )
+
+    assert result["entity_id"] == "scene.bedtime"
+    assert scenes_yaml["scenes.yaml"][1]["name"] == "Sleep"
+
+
+@pytest.mark.usefixtures("scenes_yaml")
+async def test_create_scene_not_loaded(
+    hass: HomeAssistant, llm_context: llm.LLMContext
+) -> None:
+    """Test the result tells when the stored scene is not loaded in time."""
+    with (
+        patch("homeassistant.components.scene.llm._LOAD_TIMEOUT", 0),
+        patch("homeassistant.components.homeassistant.scene._process_scenes_config"),
+    ):
+        result = await _call_tool(
+            hass,
+            llm_context,
+            CreateSceneTool(),
+            {"name": "Work", "entities": {"light.tv": "off"}},
+        )
+
+    assert "entity_id" not in result
+    assert "not loaded" in result["warning"]
+
+
+@pytest.mark.usefixtures("scenes_yaml")
+async def test_guide(hass: HomeAssistant, llm_context: llm.LLMContext) -> None:
+    """Test the guide is offered and names only tools that exist."""
+    assert await async_setup_component(hass, "homeassistant", {})
+    assert await async_setup_component(hass, "search", {})
+    assert await async_setup_component(hass, "llm", {})
+
+    tools = await llm_component.async_get_tools(
+        hass, llm_context, llm.LLM_API_HOME_ASSISTANT
+    )
+    assert [guide.topic for guide in tools.guides] == ["scenes"]
+    tool = tools.tools[-1]
+    assert tool.name == "llm__get_guide"
+    result = await tool.async_call(
+        hass, llm.ToolInput(tool.name, {"topic": "scenes"}), llm_context
+    )
+    guide = result.data["guide"]
+    assert guide.startswith("# Scenes\n")
+    assert set(re.findall(r"`(\w+__\w+)`", guide)) <= {
+        tool.name for tool in tools.tools
+    }

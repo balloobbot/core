@@ -1,6 +1,7 @@
 {
   "domain": "scene",
   "name": "Scenes",
+  "after_dependencies": ["config"],
   "codeowners": ["@home-assistant/core"],
   "documentation": "https://www.home-assistant.io/integrations/scene",
   "integration_type": "entity",
