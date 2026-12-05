@@ -115,6 +115,8 @@ class LovelaceData:
     dashboards: dict[str | None, dashboard.LovelaceConfig]
     resources: resources.ResourceYAMLCollection | resources.ResourceStorageCollection
     yaml_dashboards: dict[str | None, ConfigType]
+    # The collection of the storage dashboards, None in recovery mode
+    dashboards_collection: dashboard.DashboardsCollection | None = None
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
@@ -239,6 +241,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
     dashboards_collection.async_add_listener(storage_dashboard_changed)
     await dashboards_collection.async_load()
+    hass.data[LOVELACE_DATA].dashboards_collection = dashboards_collection
 
     # A YAML dashboard at the default url_path replaces the default storage dashboard
     if DOMAIN not in hass.data[LOVELACE_DATA].yaml_dashboards:
