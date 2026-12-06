@@ -29,7 +29,7 @@ from homeassistant.helpers.typing import Undefined
 from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN
-from .media import async_collection_images
+from .media import async_iter_collection_images
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -81,7 +81,10 @@ class CollectionImageImageEntity(ImageEntity):
     async def get_valid_images(self) -> list[tuple[int, BrowseMedia]]:
         """Get all images with the index of the configured media item they come from."""
 
-        return await async_collection_images(self.hass, self._entry)
+        return [
+            image
+            async for image in async_iter_collection_images(self.hass, self._entry)
+        ]
 
     async def get_random_image(self) -> None:
         """Update the image entity with a random image from the source media."""
