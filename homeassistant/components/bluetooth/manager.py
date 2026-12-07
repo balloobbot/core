@@ -146,6 +146,13 @@ class HomeAssistantBluetoothManager(BluetoothManager):
             )
 
     @hass_callback
+    def async_matching_domains(
+        self, service_info: BluetoothServiceInfoBleak
+    ) -> set[str]:
+        """Return the domains of the integrations that match a device."""
+        return self._integration_matcher.matching_domains(service_info)
+
+    @hass_callback
     def async_rediscover_address(self, address: str) -> None:
         """Trigger discovery of devices which have already been seen."""
         self._integration_matcher.async_clear_address(address)

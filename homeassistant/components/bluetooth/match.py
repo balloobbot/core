@@ -121,6 +121,10 @@ class IntegrationMatcher:
         self._matched.pop(address, None)
         self._matched_connectable.pop(address, None)
 
+    def matching_domains(self, service_info: BluetoothServiceInfoBleak) -> set[str]:
+        """Return the domains that match, also when they matched before."""
+        return {matcher[DOMAIN] for matcher in self._index.match(service_info)}
+
     def match_domains(self, service_info: BluetoothServiceInfoBleak) -> set[str]:
         """Return the domains that are matched."""
         device = service_info.device
