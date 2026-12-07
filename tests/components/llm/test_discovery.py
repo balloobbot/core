@@ -81,17 +81,48 @@ async def test_setup_states(hass: HomeAssistant) -> None:
             TEST_DOMAIN, context={"source": SOURCE_ZEROCONF}
         )
 
-        assert llm_discovery.async_get_setup_states(hass, "zeroconf") == {
-            ("_a._tcp.local.", "new"): {
-                "flow_ids": [f"{TEST_DOMAIN}:{flow['flow_id'][-4:]}"]
-            },
-            ("_a._tcp.local.", "set_up"): {"config_entries": [f"{TEST_DOMAIN}:1001"]},
-            ("_a._tcp.local.", "both"): {
-                "config_entries": [f"{TEST_DOMAIN}:1001"],
-                "ignored_integrations": ["other"],
-            },
+        zeroconf = llm_discovery.SetupStates(hass, "zeroconf")
+        assert zeroconf.get(("_a._tcp.local.", "new")) == {
+            "flow_ids": [f"{TEST_DOMAIN}:{flow['flow_id'][-4:]}"]
         }
-        assert llm_discovery.async_get_setup_states(hass, "bluetooth") == {
-            "AA:BB": {"config_entries": [f"{TEST_DOMAIN}:1003"]}
+        assert zeroconf.get(("_a._tcp.local.", "set_up")) == {
+            "config_entries": [f"{TEST_DOMAIN}:1001"]
         }
-        assert llm_discovery.async_get_setup_states(hass, "ssdp") == {}
+        assert zeroconf.get(("_a._tcp.local.", "both")) == {
+            "config_entries": [f"{TEST_DOMAIN}:1001"],
+            "ignored_integrations": ["other"],
+        }
+        assert zeroconf.get(("_a._tcp.local.", "unknown")) == {}
+
+        assert llm_discovery.SetupStates(hass, "bluetooth").get("AA:BB") == {
+            "config_entries": [f"{TEST_DOMAIN}:1003"]
+        }
+        assert llm_discovery.SetupStates(hass, "ssdp").get("AA:BB") == {}
+
+
+async def test_setup_states_hosts(hass: HomeAssistant) -> None:
+    """Test the config entries that are configured with the host of a discovery."""
+    for entry_id, data, discovery_keys in (
+        ("1001", {"host": "192.168.1.5"}, _keys("by_key")),
+        ("1002", {"ip_address": "192.168.1.6"}, MappingProxyType({})),
+        ("1003", {"url": "http://Plug.local.:8080/api"}, MappingProxyType({})),
+        ("1004", {"host": 1234, "other": "192.168.1.7"}, MappingProxyType({})),
+    ):
+        MockConfigEntry(
+            domain=TEST_DOMAIN,
+            entry_id=f"01J0000000000000000000{entry_id}",
+            data=data,
+            discovery_keys=discovery_keys,
+        ).add_to_hass(hass)
+
+    states = llm_discovery.SetupStates(hass, "zeroconf")
+    assert states.get("by_key", ["192.168.1.5", None]) == {
+        "config_entries": [f"{TEST_DOMAIN}:1001"]
+    }
+    assert states.get("other", ["192.168.1.6", "192.168.1.5"]) == {
+        "config_entries": [f"{TEST_DOMAIN}:1002", f"{TEST_DOMAIN}:1001"]
+    }
+    assert states.get("other", ["plug.local", "PLUG"]) == {
+        "config_entries": [f"{TEST_DOMAIN}:1003"]
+    }
+    assert states.get("other", ["192.168.1.7", "1234", ""]) == {}
