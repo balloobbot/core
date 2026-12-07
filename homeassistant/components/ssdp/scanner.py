@@ -450,6 +450,23 @@ class Scanner:
             ssdp_device, headers, info_desc
         )
 
+    async def async_get_discovery_infos(self) -> list[_SsdpServiceInfo]:
+        """Return the discovery_infos of all devices, with the matching domains."""
+        discovery_infos: list[_SsdpServiceInfo] = []
+        for ssdp_device in self._ssdp_devices:
+            for headers in list(ssdp_device.all_combined_headers.values()):
+                info_desc = await self._async_get_description_dict(headers["location"])
+                discovery_info = discovery_info_from_headers_and_description(
+                    ssdp_device, headers, info_desc
+                )
+                discovery_info.x_homeassistant_matching_domains = (
+                    self.integration_matchers.async_matching_domains(
+                        CaseInsensitiveDict(headers.as_dict(), **info_desc)
+                    )
+                )
+                discovery_infos.append(discovery_info)
+        return discovery_infos
+
     async def async_get_discovery_info_by_udn_st(
         self, udn: str, st: str
     ) -> _SsdpServiceInfo | None:
