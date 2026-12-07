@@ -44,7 +44,7 @@ def _device_names(device_registry: dr.DeviceRegistry, address: str) -> list[str]
 def _format_device(
     hass: HomeAssistant,
     service_info: BluetoothServiceInfoBleak,
-    setup_states: dict[str | tuple[str, ...], JsonObjectType],
+    setup_states: llm_discovery.SetupStates,
     *,
     details: bool,
 ) -> JsonObjectType:
@@ -64,7 +64,7 @@ def _format_device(
         result["devices"] = list[JsonValueType](names)
     if integrations := manager.async_matching_domains(service_info):
         result["integrations"] = list[JsonValueType](sorted(integrations))
-    result.update(setup_states.get(address, {}))
+    result.update(setup_states.get(address))
 
     if details:
         result["connectable"] = service_info.connectable
@@ -135,7 +135,7 @@ class GetDiscoveredDevicesTool(Tool):
         """Return the discovered devices."""
         args = self.parameters(tool_input.tool_args)
         manager = _get_manager(hass)
-        setup_states = llm_discovery.async_get_setup_states(hass, DOMAIN)
+        setup_states = llm_discovery.SetupStates(hass, DOMAIN)
 
         if (address := args.get("address")) is not None:
             service_info = manager.async_last_service_info(address.upper(), False)
