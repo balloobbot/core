@@ -2,6 +2,7 @@
 
 from collections.abc import AsyncGenerator, Callable
 from types import MappingProxyType
+from typing import Any
 from unittest.mock import patch
 
 import aiodhcpwatcher
@@ -71,10 +72,10 @@ async def llm_api(
     return await llm.async_get_api(hass, llm.LLM_API_HOME_ASSISTANT, llm_context)
 
 
-async def _call(llm_api: llm.APIInstance) -> llm.ToolResult:
+async def _call(llm_api: llm.APIInstance, **tool_args: Any) -> llm.ToolResult:
     """Call the tool."""
     return await llm_api.async_call_tool(
-        llm.ToolInput(tool_name=TOOL_NAME, tool_args={})
+        llm.ToolInput(tool_name=TOOL_NAME, tool_args=tool_args)
     )
 
 
@@ -133,5 +134,48 @@ async def test_get_discovered_devices(
                 "hostname": "",
                 "ip_address": "192.168.1.100",
             },
+        ]
+    }
+
+
+async def test_get_discovered_devices_by_host(
+    hass: HomeAssistant,
+    llm_api: llm.APIInstance,
+    dhcp_request: Callable[[aiodhcpwatcher.DHCPRequest], None],
+) -> None:
+    """Test a config entry that is configured with the address of a device."""
+    MockConfigEntry(
+        domain="manual_fake",
+        entry_id="01J00000000000000000001001",
+        data={"host": "192.168.1.20"},
+    ).add_to_hass(hass)
+    MockConfigEntry(
+        domain="manual_fake",
+        entry_id="01J00000000000000000001002",
+        data={"host": "printer.local"},
+    ).add_to_hass(hass)
+
+    dhcp_request(
+        aiodhcpwatcher.DHCPRequest("192.168.1.20", "Happy", "44:44:33:11:23:12")
+    )
+    dhcp_request(
+        aiodhcpwatcher.DHCPRequest("192.168.1.21", "Printer", "12:34:56:78:9A:BC")
+    )
+    dhcp_request(aiodhcpwatcher.DHCPRequest("192.168.1.22", "new", "12:34:56:78:9A:BD"))
+
+    result = await _call(llm_api)
+    assert [device.get("config_entries") for device in result.data["devices"]] == [
+        ["manual_fake:1001"],
+        ["manual_fake:1002"],
+        None,
+    ]
+
+    assert (await _call(llm_api, unknown_only=True)).data == {
+        "devices": [
+            {
+                "mac_address": "12:34:56:78:9A:BD",
+                "hostname": "new",
+                "ip_address": "192.168.1.22",
+            }
         ]
     }

@@ -7,7 +7,7 @@ import probatio
 
 from homeassistant.components.llm import LLMTools, discovery as llm_discovery
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import config_validation as cv, device_registry as dr
 from homeassistant.helpers.llm import (
     LLM_API_HOME_ASSISTANT,
     LLMContext,
@@ -47,8 +47,8 @@ class GetDiscoveredDevicesTool(Tool):
         "- 'integrations' are the integrations that can set up the device.\n"
         "- 'flow_ids' are config flows that wait for the user, pass one to "
         "config__configure_flow to set up the device.\n"
-        "- 'config_entries' are the config entries that the device is set up "
-        "with.\n"
+        "- 'config_entries' are the config entries that are set up from the "
+        "device or configured with its address.\n"
         "- 'ignored_integrations' are the integrations for which the user "
         "ignored the discovery."
     )
@@ -56,16 +56,28 @@ class GetDiscoveredDevicesTool(Tool):
         read_only=True, destructive=False, idempotent=True, open_world=False
     )
     integration = DOMAIN
-    parameters = probatio.Schema({})
+    parameters = probatio.Schema(
+        {
+            probatio.Optional(
+                "unknown_only",
+                description=(
+                    "Whether to only return the devices without a Home Assistant "
+                    "device and without a config entry."
+                ),
+                default=False,
+            ): cv.boolean,
+        }
+    )
 
     @override
     async def async_call(
         self, hass: HomeAssistant, tool_input: ToolInput, llm_context: LLMContext
     ) -> ToolResult:
         """Return the discovered devices."""
+        args = self.parameters(tool_input.tool_args)
         dhcp_data = hass.data[DATA_DHCP]
         device_registry = dr.async_get(hass)
-        setup_states = llm_discovery.async_get_setup_states(hass, DOMAIN)
+        setup_states = llm_discovery.SetupStates(hass, DOMAIN)
 
         devices: list[JsonValueType] = []
         for mac_address, data in sorted(
@@ -92,7 +104,13 @@ class GetDiscoveredDevicesTool(Tool):
                 data[HOSTNAME].lower(),
             ):
                 device["integrations"] = list[JsonValueType](sorted(integrations))
-            device.update(setup_states.get(mac_address, {}))
+            device.update(
+                setup_states.get(mac_address, [data[IP_ADDRESS], data[HOSTNAME]])
+            )
+            if args["unknown_only"] and (
+                "devices" in device or "config_entries" in device
+            ):
+                continue
             devices.append(device)
 
         return ToolResult(data={"devices": devices})
