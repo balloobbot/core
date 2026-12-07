@@ -190,10 +190,10 @@ async def test_get_discovered_service_details(llm_api: llm.APIInstance) -> None:
     }
 
 
-async def test_get_discovered_service_without_address(
+async def test_get_discovered_services_unresolved(
     hass: HomeAssistant, llm_api: llm.APIInstance
 ) -> None:
-    """Test a service that has no address is listed without an IP address."""
+    """Test a service that the cache cannot resolve is counted and left out."""
     instance = await async_get_async_instance(hass)
     instance.zeroconf.cache.async_add_records(
         _records(HAP_TYPE, "silent", address=None)
@@ -201,21 +201,39 @@ async def test_get_discovered_service_without_address(
     with patch(
         "homeassistant.components.zeroconf.llm.AsyncServiceInfo.async_request"
     ) as mock_request:
-        result = await _call(llm_api, name="silent")
-    assert len(mock_request.mock_calls) == 1
-    assert result.data == {
-        "services": [
-            {
-                "name": "silent",
-                "type": HAP_TYPE,
-                "port": 1234,
-                "integrations": ["homekit_controller"],
-                "hostname": "silent.local.",
-                "ip_addresses": [],
-                "properties": {},
-            }
-        ]
+        result = await _call(llm_api, type=HAP_TYPE)
+    assert len(mock_request.mock_calls) == 0
+    assert [service["name"] for service in result.data["services"]] == ["bridge"]
+    assert result.data["unresolved_services"] == 1
+
+
+async def test_get_discovered_services_by_host(
+    hass: HomeAssistant, llm_api: llm.APIInstance
+) -> None:
+    """Test a config entry that is configured with the address of a service."""
+    MockConfigEntry(
+        domain="manual_fake",
+        entry_id="01J00000000000000000001001",
+        data={"host": "127.0.0.3"},
+    ).add_to_hass(hass)
+    MockConfigEntry(
+        domain="manual_fake",
+        entry_id="01J00000000000000000001002",
+        data={"url": "http://bar.local:8080"},
+    ).add_to_hass(hass)
+
+    result = await _call(llm_api)
+    assert {
+        service["name"]: service.get("config_entries")
+        for service in result.data["services"]
+    } == {
+        "Bar": ["manual_fake:1002"],
+        "foo": None,
+        "bridge": ["manual_fake:1001"],
     }
+
+    result = await _call(llm_api, unknown_only=True)
+    assert [service["name"] for service in result.data["services"]] == ["foo"]
 
 
 @pytest.mark.parametrize(

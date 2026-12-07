@@ -1,6 +1,5 @@
 """LLM tools for the zeroconf integration."""
 
-import asyncio
 from typing import cast, override
 
 import probatio
@@ -9,6 +8,7 @@ from zeroconf.asyncio import AsyncServiceInfo, IPVersion
 
 from homeassistant.components.llm import LLMTools, discovery as llm_discovery
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.llm import (
     LLM_API_HOME_ASSISTANT,
     LLMContext,
@@ -29,8 +29,6 @@ from .discovery import (
 from .websocket_api import CLASS_IN, TYPE_PTR
 
 _NON_EMPTY_STRING = probatio.All(str, probatio.Strip, probatio.NonEmpty())
-# Time to look up the services that are not in the cache, in milliseconds
-_LOOKUP_TIMEOUT = 3000
 
 
 def _error_result(error: str) -> ToolResult:
@@ -38,14 +36,19 @@ def _error_result(error: str) -> ToolResult:
     return ToolResult(data={"error": error}, error=True)
 
 
-async def _async_get_services(
+@callback
+def _async_get_services(
     hass: HomeAssistant, service_types: list[str]
-) -> list[AsyncServiceInfo]:
-    """Return the discovered services of the service types."""
+) -> tuple[list[AsyncServiceInfo], int]:
+    """Return the discovered services of the service types.
+
+    Only the cache is read, so the call sends nothing on the network. The
+    second value is the count of the services that the cache cannot resolve.
+    """
     zeroconf = hass.data[DATA_INSTANCE].zeroconf
     now = current_time_millis()
     services: list[AsyncServiceInfo] = []
-    lookups = []
+    unresolved = 0
     for service_type in service_types:
         for record in cast(
             list[DNSPointer],
@@ -55,12 +58,11 @@ async def _async_get_services(
                 service = AsyncServiceInfo(record.name, record.alias)
             except BadTypeInNameException:
                 continue
-            services.append(service)
-            if not service.load_from_cache(zeroconf, now):
-                lookups.append(service.async_request(zeroconf, _LOOKUP_TIMEOUT))
-    if lookups:
-        await asyncio.gather(*lookups)
-    return services
+            if service.load_from_cache(zeroconf, now):
+                services.append(service)
+            else:
+                unresolved += 1
+    return services, unresolved
 
 
 def _instance_name(service: AsyncServiceInfo) -> str:
@@ -71,7 +73,7 @@ def _instance_name(service: AsyncServiceInfo) -> str:
 def _format_service(
     discovery: ZeroconfDiscovery,
     service: AsyncServiceInfo,
-    setup_states: dict[str | tuple[str, ...], JsonObjectType],
+    setup_states: llm_discovery.SetupStates,
     *,
     details: bool,
 ) -> JsonObjectType:
@@ -83,6 +85,9 @@ def _format_service(
     }
     if info := info_from_service(service):
         result["ip_address"] = str(info.ip_address)
+    ip_addresses = [
+        str(ip_address) for ip_address in service.ip_addresses_by_version(IPVersion.All)
+    ]
 
     props = service.decoded_properties
     integrations: list[str] = []
@@ -97,14 +102,13 @@ def _format_service(
     )
     if integrations:
         result["integrations"] = list[JsonValueType](dict.fromkeys(integrations))
-    result.update(setup_states.get((service.type, service.name), {}))
+    result.update(
+        setup_states.get((service.type, service.name), [*ip_addresses, service.server])
+    )
 
     if details:
         result["hostname"] = service.server
-        result["ip_addresses"] = [
-            str(ip_address)
-            for ip_address in service.ip_addresses_by_version(IPVersion.All)
-        ]
+        result["ip_addresses"] = list[JsonValueType](ip_addresses)
         result["properties"] = dict[str, JsonValueType](props)
     return result
 
@@ -120,12 +124,14 @@ class GetDiscoveredServicesTool(Tool):
         "to find a device on the network, to get the address of a device for a "
         "config flow, or to find out why a device is not discovered. Home "
         "Assistant only browses the service types that an integration listens "
-        "to.\n"
+        "to. The tool reads what Home Assistant has in memory and sends nothing "
+        "on the network, 'unresolved_services' is the count of the services "
+        "that are left out because their address is not known yet.\n"
         "- 'integrations' are the integrations that can set up the service.\n"
         "- 'flow_ids' are config flows that wait for the user, pass one to "
         "config__configure_flow to set up the device.\n"
-        "- 'config_entries' are the config entries that the service is set up "
-        "with.\n"
+        "- 'config_entries' are the config entries that are set up from the "
+        "service or configured with its address.\n"
         "- 'ignored_integrations' are the integrations for which the user "
         "ignored the discovery.\n"
         "Set 'name' to also get the hostname, all IP addresses and the "
@@ -150,6 +156,11 @@ class GetDiscoveredServicesTool(Tool):
                     "Only return the services with this name, with their details."
                 ),
             ): _NON_EMPTY_STRING,
+            probatio.Optional(
+                "unknown_only",
+                description="Whether to only return the services without a config entry.",
+                default=False,
+            ): cv.boolean,
         }
     )
 
@@ -173,7 +184,7 @@ class GetDiscoveredServicesTool(Tool):
                 )
             service_types = [service_type]
 
-        services = await _async_get_services(hass, service_types)
+        services, unresolved = _async_get_services(hass, service_types)
         if name is not None:
             services = [
                 service
@@ -183,18 +194,21 @@ class GetDiscoveredServicesTool(Tool):
             if not services:
                 return _error_result(f"No discovered service has the name '{name}'.")
 
-        setup_states = llm_discovery.async_get_setup_states(hass, DOMAIN)
+        setup_states = llm_discovery.SetupStates(hass, DOMAIN)
         services.sort(key=lambda service: (service.type, service.name))
-        return ToolResult(
-            data={
-                "services": [
-                    _format_service(
-                        discovery, service, setup_states, details=name is not None
-                    )
-                    for service in services
-                ]
-            }
-        )
+        formatted = [
+            _format_service(discovery, service, setup_states, details=name is not None)
+            for service in services
+        ]
+        if args["unknown_only"]:
+            formatted = [
+                service for service in formatted if "config_entries" not in service
+            ]
+
+        result: JsonObjectType = {"services": list[JsonValueType](formatted)}
+        if unresolved:
+            result["unresolved_services"] = unresolved
+        return ToolResult(data=result)
 
 
 @callback
