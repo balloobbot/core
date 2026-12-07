@@ -1,5 +1,6 @@
 """LLM tools for the zeroconf integration."""
 
+import asyncio
 from typing import cast, override
 
 import probatio
@@ -29,6 +30,10 @@ from .discovery import (
 from .websocket_api import CLASS_IN, TYPE_PTR
 
 _NON_EMPTY_STRING = probatio.All(str, probatio.Strip, probatio.NonEmpty())
+# Time to look up the services that the cache cannot resolve, in milliseconds.
+# The address records of a device expire after 2 minutes, so the cache only
+# resolves the devices that answered a query on the network in that time.
+_LOOKUP_TIMEOUT = 3000
 
 
 def _error_result(error: str) -> ToolResult:
@@ -36,19 +41,18 @@ def _error_result(error: str) -> ToolResult:
     return ToolResult(data={"error": error}, error=True)
 
 
-@callback
-def _async_get_services(
+async def _async_get_services(
     hass: HomeAssistant, service_types: list[str]
 ) -> tuple[list[AsyncServiceInfo], int]:
     """Return the discovered services of the service types.
 
-    Only the cache is read, so the call sends nothing on the network. The
-    second value is the count of the services that the cache cannot resolve.
+    A service that the cache cannot resolve gets a lookup. The second value
+    is the count of the services that did not answer.
     """
     zeroconf = hass.data[DATA_INSTANCE].zeroconf
     now = current_time_millis()
     services: list[AsyncServiceInfo] = []
-    unresolved = 0
+    lookups: list[AsyncServiceInfo] = []
     for service_type in service_types:
         for record in cast(
             list[DNSPointer],
@@ -61,8 +65,19 @@ def _async_get_services(
             if service.load_from_cache(zeroconf, now):
                 services.append(service)
             else:
-                unresolved += 1
-    return services, unresolved
+                lookups.append(service)
+    if not lookups:
+        return services, 0
+
+    resolved = await asyncio.gather(
+        *(service.async_request(zeroconf, _LOOKUP_TIMEOUT) for service in lookups)
+    )
+    services.extend(
+        service
+        for service, is_resolved in zip(lookups, resolved, strict=True)
+        if is_resolved
+    )
+    return services, resolved.count(False)
 
 
 def _instance_name(service: AsyncServiceInfo) -> str:
@@ -124,9 +139,9 @@ class GetDiscoveredServicesTool(Tool):
         "to find a device on the network, to get the address of a device for a "
         "config flow, or to find out why a device is not discovered. Home "
         "Assistant only browses the service types that an integration listens "
-        "to. The tool reads what Home Assistant has in memory and sends nothing "
-        "on the network, 'unresolved_services' is the count of the services "
-        "that are left out because their address is not known yet.\n"
+        "to. A call can take 3 seconds, because Home Assistant looks up the "
+        "services of which it does not know the address. 'unresolved_services' "
+        "is the count of the services that did not answer and are left out.\n"
         "- 'integrations' are the integrations that can set up the service.\n"
         "- 'flow_ids' are config flows that wait for the user, pass one to "
         "config__configure_flow to set up the device.\n"
@@ -184,7 +199,7 @@ class GetDiscoveredServicesTool(Tool):
                 )
             service_types = [service_type]
 
-        services, unresolved = _async_get_services(hass, service_types)
+        services, unresolved = await _async_get_services(hass, service_types)
         if name is not None:
             services = [
                 service

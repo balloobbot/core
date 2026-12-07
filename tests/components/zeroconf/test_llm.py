@@ -8,6 +8,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from pytest_homeassistant.common import MockConfigEntry, MockUser
 from zeroconf import DNSAddress, DNSPointer, DNSService, DNSText, const
+from zeroconf.asyncio import AsyncServiceInfo
 
 from homeassistant.components.zeroconf import DOMAIN, async_get_async_instance
 from homeassistant.core import Context, HomeAssistant
@@ -190,21 +191,41 @@ async def test_get_discovered_service_details(llm_api: llm.APIInstance) -> None:
     }
 
 
-async def test_get_discovered_services_unresolved(
+async def test_get_discovered_services_lookup(
     hass: HomeAssistant, llm_api: llm.APIInstance
 ) -> None:
-    """Test a service that the cache cannot resolve is counted and left out."""
+    """Test the lookup of the services that the cache cannot resolve."""
     instance = await async_get_async_instance(hass)
-    instance.zeroconf.cache.async_add_records(
-        _records(HAP_TYPE, "silent", address=None)
+    cache = instance.zeroconf.cache
+    cache.async_add_records(
+        [
+            *_records(HAP_TYPE, "quiet", address=None),
+            *_records(HAP_TYPE, "silent", address=None),
+        ]
     )
-    with patch(
-        "homeassistant.components.zeroconf.llm.AsyncServiceInfo.async_request"
-    ) as mock_request:
+
+    async def mock_request(
+        service: AsyncServiceInfo, zeroconf: MagicMock, timeout: float
+    ) -> bool:
+        """Answer the lookup of the quiet service."""
+        assert timeout == 3000
+        if service.name != f"quiet.{HAP_TYPE}":
+            return False
+        cache.async_add_records(_records(HAP_TYPE, "quiet", address="127.0.0.5")[3:])
+        return service.load_from_cache(zeroconf)
+
+    with patch.object(AsyncServiceInfo, "async_request", new=mock_request):
         result = await _call(llm_api, type=HAP_TYPE)
-    assert len(mock_request.mock_calls) == 0
-    assert [service["name"] for service in result.data["services"]] == ["bridge"]
+    assert [
+        (service["name"], service["ip_address"]) for service in result.data["services"]
+    ] == [("bridge", "127.0.0.3"), ("quiet", "127.0.0.5")]
     assert result.data["unresolved_services"] == 1
+
+    # All services resolve from the cache
+    with patch.object(AsyncServiceInfo, "async_request") as mock_no_request:
+        result = await _call(llm_api, type=FAKE_TYPE)
+    assert len(mock_no_request.mock_calls) == 0
+    assert "unresolved_services" not in result.data
 
 
 async def test_get_discovered_services_by_host(
