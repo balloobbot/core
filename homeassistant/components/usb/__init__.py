@@ -671,16 +671,23 @@ async def websocket_usb_list_serial_ports(
 ) -> None:
     """List serial ports, optionally with the integrations and apps using them."""
     try:
-        ports = await async_scan_serial_ports(hass)
+        result = await async_list_serial_ports(hass, include_usage=msg["include_usage"])
     except OSError as err:
         connection.send_error(msg["id"], websocket_api.ERR_UNKNOWN_ERROR, str(err))
         return
 
+    connection.send_result(msg["id"], result)
+
+
+async def async_list_serial_ports(
+    hass: HomeAssistant, *, include_usage: bool
+) -> list[dict[str, Any]]:
+    """Return the serial ports, optionally with the integrations and apps using them."""
+    ports = await async_scan_serial_ports(hass)
     result = [_async_serialize_port(hass, port) for port in ports]
 
-    if not msg["include_usage"]:
-        connection.send_result(msg["id"], result)
-        return
+    if not include_usage:
+        return result
 
     consumers = await async_get_serial_port_consumers(hass, ports)
 
@@ -709,7 +716,7 @@ async def websocket_usb_list_serial_ports(
         ]
         entry["discovery_flows"] = _async_get_discovery_flows(hass, device)
 
-    connection.send_result(msg["id"], result)
+    return result
 
 
 @websocket_api.require_admin
