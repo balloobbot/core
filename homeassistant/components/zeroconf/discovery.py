@@ -1,6 +1,6 @@
 """Zeroconf discovery for Home Assistant."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 import contextlib
 from fnmatch import translate
 from functools import lru_cache, partial
@@ -390,23 +390,9 @@ class ZeroconfDiscovery:
                 # discover it, we can stop here.
                 return
 
-        if not (matchers := self.zeroconf_types.get(service_type)):
-            return
-
-        # Not all homekit types are currently used for discovery
-        # so not all service type exist in zeroconf_types
-        for matcher in matchers:
-            if len(matcher) > 1:
-                if ATTR_NAME in matcher and not _memorized_fnmatch(
-                    info.name.lower(), matcher[ATTR_NAME]
-                ):
-                    continue
-                if ATTR_PROPERTIES in matcher and not _match_against_props(
-                    matcher[ATTR_PROPERTIES], props
-                ):
-                    continue
-
-            matcher_domain = matcher[ATTR_DOMAIN]
+        for matcher_domain in self.async_matching_domains(
+            service_type, info.name, props
+        ):
             # Create a type annotated regular dict since this is a hot path and creating
             # a regular dict is slightly cheaper than calling ConfigFlowContext
             context: config_entries.ConfigFlowContext = {
@@ -424,6 +410,25 @@ class ZeroconfDiscovery:
                 info,
                 discovery_key=discovery_key,
             )
+
+    def async_matching_domains(
+        self, service_type: str, name: str, props: dict[str, str | None]
+    ) -> Iterator[str]:
+        """Return the domains of the integrations that match a service."""
+        # Not all homekit types are currently used for discovery
+        # so not all service type exist in zeroconf_types
+        for matcher in self.zeroconf_types.get(service_type, ()):
+            if len(matcher) > 1:
+                if ATTR_NAME in matcher and not _memorized_fnmatch(
+                    name.lower(), matcher[ATTR_NAME]
+                ):
+                    continue
+                if ATTR_PROPERTIES in matcher and not _match_against_props(
+                    matcher[ATTR_PROPERTIES], props
+                ):
+                    continue
+
+            yield matcher[ATTR_DOMAIN]
 
     @callback
     def _async_check_instance_id_conflict(
