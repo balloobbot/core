@@ -33,7 +33,7 @@ _SKIPPED_DESCRIPTION_KEYS = {"iconList", "serviceList", "deviceList"}
 def _format_device(
     udn: str | None,
     discovery_infos: list[SsdpServiceInfo],
-    setup_states: dict[str | tuple[str, ...], JsonObjectType],
+    setup_states: llm_discovery.SetupStates,
     *,
     details: bool,
 ) -> JsonObjectType:
@@ -55,8 +55,16 @@ def _format_device(
         for domain in discovery_info.x_homeassistant_matching_domains
     }:
         result["integrations"] = list[JsonValueType](sorted(integrations))
-    if udn is not None:
-        result.update(setup_states.get(udn, {}))
+    result.update(
+        setup_states.get(
+            udn or "",
+            [
+                location
+                for discovery_info in discovery_infos
+                for location in discovery_info.ssdp_all_locations
+            ],
+        )
+    )
 
     if details:
         result["service_types"] = list[JsonValueType](
@@ -80,12 +88,13 @@ class GetDiscoveredDevicesTool(Tool):
         "with SSDP (UPnP), such as media players, TVs, routers and bridges, with "
         "their name, manufacturer, model and location URL. Use it to find a "
         "device on the network, to get the address of a device for a config "
-        "flow, or to find out why a device is not discovered.\n"
+        "flow, or to find out why a device is not discovered. The tool reads "
+        "what Home Assistant has in memory and sends nothing on the network.\n"
         "- 'integrations' are the integrations that can set up the device.\n"
         "- 'flow_ids' are config flows that wait for the user, pass one to "
         "config__configure_flow to set up the device.\n"
-        "- 'config_entries' are the config entries that the device is set up "
-        "with.\n"
+        "- 'config_entries' are the config entries that are set up from the "
+        "device or configured with its address.\n"
         "- 'ignored_integrations' are the integrations for which the user "
         "ignored the discovery.\n"
         "Set 'udn' to also get the service types and the UPnP description of a "
@@ -114,7 +123,7 @@ class GetDiscoveredDevicesTool(Tool):
         scanner: Scanner = hass.data[DOMAIN][SSDP_SCANNER]
 
         devices: dict[str | None, list[SsdpServiceInfo]] = {}
-        for discovery_info in await scanner.async_get_discovery_infos():
+        for discovery_info in scanner.async_get_discovery_infos():
             devices.setdefault(discovery_info.ssdp_udn, []).append(discovery_info)
         if udn is not None:
             if udn not in devices:
@@ -124,7 +133,7 @@ class GetDiscoveredDevicesTool(Tool):
                 )
             devices = {udn: devices[udn]}
 
-        setup_states = llm_discovery.async_get_setup_states(hass, DOMAIN)
+        setup_states = llm_discovery.SetupStates(hass, DOMAIN)
         return ToolResult(
             data={
                 "devices": [

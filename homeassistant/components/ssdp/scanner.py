@@ -450,12 +450,21 @@ class Scanner:
             ssdp_device, headers, info_desc
         )
 
-    async def async_get_discovery_infos(self) -> list[_SsdpServiceInfo]:
-        """Return the discovery_infos of all devices, with the matching domains."""
+    @core_callback
+    def async_get_discovery_infos(self) -> list[_SsdpServiceInfo]:
+        """Return the discovery_infos of all devices, with the matching domains.
+
+        Only the descriptions in the cache are used, so the call sends nothing
+        on the network.
+        """
+        if TYPE_CHECKING:
+            assert self._description_cache is not None
+        cache = self._description_cache
         discovery_infos: list[_SsdpServiceInfo] = []
         for ssdp_device in self._ssdp_devices:
-            for headers in list(ssdp_device.all_combined_headers.values()):
-                info_desc = await self._async_get_description_dict(headers["location"])
+            for headers in ssdp_device.all_combined_headers.values():
+                _, info_desc = cache.peek_description_dict(headers["location"])
+                info_desc = info_desc or {}
                 discovery_info = discovery_info_from_headers_and_description(
                     ssdp_device, headers, info_desc
                 )

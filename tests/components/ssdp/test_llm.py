@@ -9,6 +9,7 @@ from pytest_homeassistant.common import MockConfigEntry, MockUser
 from pytest_homeassistant.test_util.aiohttp import AiohttpClientMocker
 
 from homeassistant.components.ssdp import DOMAIN
+from homeassistant.components.ssdp.const import SSDP_SCANNER
 from homeassistant.core import EVENT_HOMEASSISTANT_STARTED, Context, HomeAssistant
 from homeassistant.helpers import llm
 from homeassistant.helpers.discovery_flow import DiscoveryKey
@@ -151,3 +152,39 @@ async def test_get_discovered_device_not_found(llm_api: llm.APIInstance) -> None
     result = await _call(llm_api, udn="uuid:unknown")
     assert result.error
     assert result.data == {"error": "No discovered device has the UDN 'uuid:unknown'."}
+
+
+async def test_get_discovered_devices_by_host(
+    hass: HomeAssistant, llm_api: llm.APIInstance
+) -> None:
+    """Test a config entry that is configured with the address of a device."""
+    MockConfigEntry(
+        domain="manual_fake",
+        entry_id="01J00000000000000000001001",
+        data={"host": "1.1.1.2"},
+    ).add_to_hass(hass)
+
+    result = await _call(llm_api)
+    assert [device.get("config_entries") for device in result.data["devices"]] == [
+        None,
+        ["manual_fake:1001"],
+    ]
+
+
+async def test_get_discovered_devices_without_description(
+    hass: HomeAssistant,
+    llm_api: llm.APIInstance,
+    aioclient_mock: AiohttpClientMocker,
+) -> None:
+    """Test a device is listed without a request when it has no description yet."""
+    scanner = hass.data[DOMAIN][SSDP_SCANNER]
+    scanner._description_cache.uncache_description("http://1.1.1.1")
+    requests = aioclient_mock.call_count
+
+    result = await _call(llm_api)
+    assert aioclient_mock.call_count == requests
+    assert result.data["devices"][0] == {
+        "udn": "uuid:mock-udn",
+        "location": "http://1.1.1.1",
+        "integrations": ["st-domain"],
+    }
