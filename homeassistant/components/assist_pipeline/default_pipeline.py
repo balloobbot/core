@@ -116,6 +116,18 @@ class _DefaultPipelineProcessor:
             return None
         return self.intent_agent.supports_streaming
 
+    @property
+    def _prefer_local_intents(self) -> bool:
+        """Return whether local intents run before the intent agent."""
+        # Voice runs of an agent that handles audio skip local intents.
+        # Text runs skip them too, so the agent answers both the same way.
+        agent = self.intent_agent
+        return self.host.pipeline.prefer_local_intents and not (
+            agent is not None
+            and agent.supports_audio_input
+            and agent.supports_audio_output
+        )
+
     @callback
     def invalidate(self) -> None:
         """Invalidate this processor's active input."""
@@ -550,7 +562,7 @@ class _DefaultPipelineProcessor:
         # Without them, loading the language intents would only cost memory.
         if (
             agent_id != conversation.HOME_ASSISTANT_AGENT
-            and self.host.pipeline.prefer_local_intents
+            and self._prefer_local_intents
             and not self._intent_agent_only
         ):
             await conversation.async_prepare_intents(self.host.hass, language)
@@ -581,7 +593,7 @@ class _DefaultPipelineProcessor:
                     "conversation_id": conversation_id,
                     "device_id": self.host.device_id,
                     "satellite_id": self.host.satellite_id,
-                    "prefer_local_intents": self.host.pipeline.prefer_local_intents,
+                    "prefer_local_intents": self._prefer_local_intents,
                 },
             )
         )
@@ -751,7 +763,7 @@ class _DefaultPipelineProcessor:
                     # Try local intents
                     if (
                         intent_response is None
-                        and self.host.pipeline.prefer_local_intents
+                        and self._prefer_local_intents
                         and (
                             intent_response := await conversation.async_handle_intents(
                                 self.host.hass,

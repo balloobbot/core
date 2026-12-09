@@ -4055,6 +4055,65 @@ async def test_pipeline_audio_agent_skips_local_handling(
 
 
 @pytest.mark.usefixtures("init_audio_agent")
+async def test_pipeline_audio_agent_text_skips_local_intents(
+    hass: HomeAssistant,
+    mock_audio_agent: MockAudioConversationEntity,
+    mock_chat_session: chat_session.ChatSession,
+) -> None:
+    """Test a text run of an agent that handles audio skips local intents."""
+    events: list[assist_pipeline.PipelineEvent] = []
+    pipeline = replace(
+        async_get_pipeline(hass, AUDIO_AGENT_ID), prefer_local_intents=True
+    )
+    local_response = intent.IntentResponse("en")
+    local_response.async_set_speech("Handled locally")
+
+    pipeline_input = assist_pipeline.pipeline.PipelineInput(
+        intent_input="turn on the kitchen light",
+        session=mock_chat_session,
+        run=assist_pipeline.pipeline.PipelineRun(
+            hass,
+            context=Context(),
+            pipeline=pipeline,
+            start_stage=assist_pipeline.PipelineStage.INTENT,
+            end_stage=assist_pipeline.PipelineStage.INTENT,
+            event_callback=events.append,
+        ),
+    )
+
+    with (
+        patch(
+            "homeassistant.components.assist_pipeline.default_pipeline.conversation.async_handle_sentence_triggers",
+            return_value=None,
+        ),
+        patch(
+            "homeassistant.components.assist_pipeline.default_pipeline.conversation.async_handle_intents",
+            return_value=local_response,
+        ) as mock_intents,
+    ):
+        await pipeline_input.validate()
+        await pipeline_input.execute()
+
+    mock_intents.assert_not_called()
+
+    intent_start = next(
+        event for event in events if event.type == PipelineEventType.INTENT_START
+    )
+    assert intent_start.data
+    assert intent_start.data["prefer_local_intents"] is False
+
+    intent_end = next(
+        event for event in events if event.type == PipelineEventType.INTENT_END
+    )
+    assert intent_end.data
+    assert intent_end.data["processed_locally"] is False
+    assert (
+        intent_end.data["intent_output"]["response"]["speech"]["plain"]["speech"]
+        == mock_audio_agent.response_text
+    )
+
+
+@pytest.mark.usefixtures("init_audio_agent")
 async def test_pipeline_audio_agent_error_before_transcript(
     hass: HomeAssistant, mock_audio_agent: MockAudioConversationEntity
 ) -> None:
