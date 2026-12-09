@@ -316,7 +316,12 @@ class EsphomeAssistSatellite(
         self._unsubscribe_voice_assistant = self.cli.subscribe_voice_assistant(
             handle_start=self.handle_pipeline_start,
             handle_stop=self.handle_pipeline_stop,
-            handle_audio=self.handle_audio,
+            # A device without API audio sends its audio over UDP
+            handle_audio=(
+                self.handle_audio
+                if self._feature_flags & VoiceAssistantFeature.API_AUDIO
+                else None
+            ),
             handle_announcement_finished=self.handle_announcement_finished,
             wake_word_audio=self._wake_word_audio_subscribed,
         )
@@ -357,22 +362,13 @@ class EsphomeAssistSatellite(
         )
 
         feature_flags = self._feature_flags
-        if feature_flags & VoiceAssistantFeature.API_AUDIO:
-            # TCP audio
-            self._device_can_send_wake_word_audio = bool(
-                feature_flags & VoiceAssistantFeature.WAKE_WORD_AUDIO
-            )
-            self._async_subscribe_voice_assistant()
-            self.async_on_remove(self._async_unsubscribe_voice_assistant)
-        else:
-            # UDP audio
-            self.async_on_remove(
-                self.cli.subscribe_voice_assistant(
-                    handle_start=self.handle_pipeline_start,
-                    handle_stop=self.handle_pipeline_stop,
-                    handle_announcement_finished=self.handle_announcement_finished,
-                )
-            )
+        # Wake word audio arrives over the API, so the device needs API audio too
+        self._device_can_send_wake_word_audio = bool(
+            feature_flags & VoiceAssistantFeature.API_AUDIO
+            and feature_flags & VoiceAssistantFeature.WAKE_WORD_AUDIO
+        )
+        self._async_subscribe_voice_assistant()
+        self.async_on_remove(self._async_unsubscribe_voice_assistant)
 
         assert self._attr_supported_features is not None
         if feature_flags & VoiceAssistantFeature.ANNOUNCE:
