@@ -119,8 +119,8 @@ class _DefaultPipelineProcessor:
     @property
     def _prefer_local_intents(self) -> bool:
         """Return whether local intents run before the intent agent."""
-        # Voice runs of an agent that handles audio skip local intents.
-        # Text runs skip them too, so the agent answers both the same way.
+        # Voice runs of a conversation entity that handles audio skip local
+        # intents. Text runs skip them too, so the entity answers both the same way.
         agent = self.intent_agent
         return self.host.pipeline.prefer_local_intents and not (
             agent is not None

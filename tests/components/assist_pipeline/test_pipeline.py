@@ -4060,7 +4060,7 @@ async def test_pipeline_audio_agent_text_skips_local_intents(
     mock_audio_agent: MockAudioConversationEntity,
     mock_chat_session: chat_session.ChatSession,
 ) -> None:
-    """Test a text run of an agent that handles audio skips local intents."""
+    """Test a text run of a conversation entity that handles audio skips local intents."""
     events: list[assist_pipeline.PipelineEvent] = []
     pipeline = replace(
         async_get_pipeline(hass, AUDIO_AGENT_ID), prefer_local_intents=True
