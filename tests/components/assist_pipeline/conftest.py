@@ -1,6 +1,12 @@
 """Test fixtures for voice assistant."""
 
-from collections.abc import AsyncGenerator, AsyncIterable, Generator
+from collections.abc import (
+    AsyncGenerator,
+    AsyncIterable,
+    Awaitable,
+    Callable,
+    Generator,
+)
 from pathlib import Path
 from typing import Any, Literal
 from unittest.mock import AsyncMock, patch
@@ -202,6 +208,10 @@ class MockAudioConversationEntity(conversation.ConversationEntity):
         self.received_audio: list[bytes] = []
         self.response_audio: bytes | None = b"\x01\x02\x03\x04"
         self.response_text = _AGENT_RESPONSE
+        self.live_session_handler: (
+            Callable[[conversation.LiveSession, conversation.ChatLog], Awaitable[None]]
+            | None
+        ) = None
 
     @property
     def supported_languages(self) -> Literal["*"]:
@@ -247,6 +257,13 @@ class MockAudioConversationEntity(conversation.ConversationEntity):
         return conversation.ConversationResult(
             response=intent_response, conversation_id=chat_log.conversation_id
         )
+
+    async def async_handle_live_session(
+        self, session: conversation.LiveSession, chat_log: conversation.ChatLog
+    ) -> None:
+        """Hold a live session with the handler of the test."""
+        assert self.live_session_handler is not None
+        await self.live_session_handler(session, chat_log)
 
 
 class MockFlow(ConfigFlow):

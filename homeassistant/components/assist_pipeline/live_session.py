@@ -2,6 +2,7 @@
 
 import asyncio
 from collections.abc import AsyncGenerator, AsyncIterable, Callable
+from contextlib import suppress
 import logging
 from typing import TYPE_CHECKING, override
 
@@ -45,6 +46,8 @@ _OUTPUT_CHUNK_MS = 20
 _OUTPUT_LOOKAHEAD = 0.1
 # Speech that waits for a consumer that never reads
 _OUTPUT_MAX_QUEUED_SECONDS = 120
+# Seconds that the last speech can take longer than its length to be sent
+_OUTPUT_DRAIN_MARGIN = 2
 
 
 class _HangUpTool(llm.Tool):
@@ -113,6 +116,7 @@ class _PacedAudioOutput:
         """Initialize the output."""
         self._response_audio = response_audio
         self._queue = bytearray()
+        self._bytes_per_second = 0
         self._bytes_per_chunk = 0
         self._max_queued = 0
         self._started = False
@@ -129,6 +133,7 @@ class _PacedAudioOutput:
         bytes_per_second = (
             pcm_format.sample_rate * pcm_format.sample_width * pcm_format.channels
         )
+        self._bytes_per_second = bytes_per_second
         self._bytes_per_chunk = bytes_per_second * _OUTPUT_CHUNK_MS // 1000
         self._max_queued = bytes_per_second * _OUTPUT_MAX_QUEUED_SECONDS
         self._response_audio.async_set_audio_stream(pcm_format, self._async_stream())
@@ -150,15 +155,21 @@ class _PacedAudioOutput:
         self._empty.set()
 
     async def async_drain(self) -> None:
-        """Wait until the queued speech was sent."""
+        """Wait until the queued speech was sent, or should have been sent."""
         if not self._started:
             return
-        await self._empty.wait()
+        queued_seconds = len(self._queue) / self._bytes_per_second
+        with suppress(TimeoutError):
+            async with asyncio.timeout(queued_seconds + _OUTPUT_DRAIN_MARGIN):
+                await self._empty.wait()
 
     @callback
     def async_finish(self) -> None:
         """End the stream."""
         self._finished = True
+        if not self._started:
+            # Nothing was said. End the stream for a consumer that waits.
+            self._response_audio.delete()
 
     async def _async_stream(self) -> AsyncGenerator[bytes]:
         """Yield the speech at real time, and silence between speech."""

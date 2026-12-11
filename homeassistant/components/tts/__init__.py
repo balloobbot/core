@@ -1066,8 +1066,20 @@ class AudioStream:
         return None
 
     def delete(self) -> None:
-        """Remove the stream from the manager."""
+        """Remove the stream from the manager.
+
+        A stream without audio ends for the consumers that wait for it.
+        """
         self._manager.async_delete_result_stream(self.token)
+        if not self._source.done():
+            self._source.set_result(_async_no_audio())
+
+
+async def _async_no_audio() -> AsyncGenerator[bytes]:
+    """Yield no audio."""
+    chunks: tuple[bytes, ...] = ()
+    for chunk in chunks:
+        yield chunk
 
 
 def _hash_options(options: dict) -> str:

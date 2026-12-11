@@ -29,6 +29,7 @@
     'name': 'Home Assistant',
     'supports_audio_input': False,
     'supports_audio_output': False,
+    'supports_live': False,
     'supports_streaming': False,
   })
 # ---
@@ -38,6 +39,7 @@
     'name': 'Mock Title',
     'supports_audio_input': False,
     'supports_audio_output': False,
+    'supports_live': False,
     'supports_streaming': False,
   })
 # ---
@@ -47,6 +49,7 @@
     'name': 'Home Assistant',
     'supports_audio_input': False,
     'supports_audio_output': False,
+    'supports_live': False,
     'supports_streaming': False,
   })
 # ---

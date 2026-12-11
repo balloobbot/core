@@ -1,0 +1,266 @@
+"""Test live sessions in Assist pipelines."""
+
+import asyncio
+from collections.abc import AsyncGenerator
+
+import pytest
+
+from homeassistant.components import assist_pipeline, conversation, stt, tts
+from homeassistant.components.assist_pipeline import PipelineEventType
+from homeassistant.core import Context, HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import llm
+
+from .conftest import AUDIO_AGENT_ID, MockAudioConversationEntity, make_10ms_chunk
+
+OUTPUT_FORMAT = tts.PcmFormat(sample_rate=16000, sample_width=2, channels=1)
+
+
+def _stt_metadata() -> stt.SpeechMetadata:
+    """Return the metadata of spoken audio from a satellite."""
+    return stt.SpeechMetadata(
+        language="",
+        format=stt.AudioFormats.WAV,
+        codec=stt.AudioCodecs.PCM,
+        bit_rate=stt.AudioBitRates.BITRATE_16,
+        sample_rate=stt.AudioSampleRates.SAMPLERATE_16000,
+        channel=stt.AudioChannels.CHANNEL_MONO,
+    )
+
+
+@pytest.fixture
+def live_agent(
+    mock_audio_agent: MockAudioConversationEntity, init_audio_agent: None
+) -> MockAudioConversationEntity:
+    """Return a conversation entity that supports live sessions."""
+    mock_audio_agent._attr_supported_features |= (
+        conversation.ConversationEntityFeature.LIVE
+    )
+    return mock_audio_agent
+
+
+async def _async_run_live(
+    hass: HomeAssistant,
+    audio: AsyncGenerator[bytes],
+    events: list[assist_pipeline.PipelineEvent],
+) -> bytes:
+    """Hold a live session and return the audio that a satellite hears."""
+    heard = bytearray()
+
+    async def listen(token: str) -> None:
+        stream = tts.async_get_stream(hass, token)
+        assert isinstance(stream, tts.AudioStream)
+        assert stream.live
+        async for chunk in stream.async_stream_result():
+            heard.extend(chunk)
+
+    listener: asyncio.Task[None] | None = None
+
+    def on_event(event: assist_pipeline.PipelineEvent) -> None:
+        nonlocal listener
+        events.append(event)
+        if event.type is PipelineEventType.RUN_START and event.data:
+            assert event.data["live"] is True
+            listener = hass.async_create_task(listen(event.data["tts_output"]["token"]))
+
+    await assist_pipeline.async_pipeline_from_audio_stream(
+        hass,
+        context=Context(),
+        event_callback=on_event,
+        stt_metadata=_stt_metadata(),
+        stt_stream=audio,
+        pipeline_id=AUDIO_AGENT_ID,
+        tts_audio_output="wav",
+        live=True,
+    )
+    if listener is not None:
+        async with asyncio.timeout(5):
+            await listener
+    # Without the WAV header
+    return bytes(heard[44:])
+
+
+async def test_live_session_hang_up(
+    hass: HomeAssistant, live_agent: MockAudioConversationEntity
+) -> None:
+    """Test a live session that the conversation entity ends."""
+    speech = b"\x01\x02" * 1600  # 100 ms
+    received: list[bytes] = []
+    tools: list[str] = []
+    session_api_ids: list[str] = []
+    more_audio = asyncio.Event()
+
+    async def audio() -> AsyncGenerator[bytes]:
+        yield make_10ms_chunk(b"part1")
+        yield make_10ms_chunk(b"part2")
+        # The satellite keeps sending audio until the session ends
+        await more_audio.wait()
+        yield make_10ms_chunk(b"part3")
+
+    async def handler(
+        session: conversation.LiveSession, chat_log: conversation.ChatLog
+    ) -> None:
+        assert session.llm_api is not None
+        session_api_ids.append(session.llm_api.id)
+        await chat_log.async_provide_llm_data(
+            session.as_llm_context("test"), [session.llm_api], None, None
+        )
+        assert chat_log.llm_api is not None
+        tools.extend(tool.name for tool in chat_log.llm_api.tools)
+        assert "live voice call" in chat_log.content[0].content
+
+        session.audio_output.async_start(OUTPUT_FORMAT)
+        stream = aiter(session.audio_input)
+        received.append(await anext(stream))
+        received.append(await anext(stream))
+
+        session.async_turn_start("user")
+        session.async_turn_end("user")
+        chat_log.async_add_user_content(conversation.UserContent(content="bye"))
+        session.async_turn_start("assistant")
+        session.audio_output.async_write(speech)
+        session.async_turn_end("assistant")
+
+        result = await chat_log.llm_api.async_call_tool(
+            llm.ToolInput(tool_name="hang_up", tool_args={})
+        )
+        assert result.data == {"success": True}
+        more_audio.set()
+        # The input ends after the entity hangs up
+        received.extend([chunk async for chunk in stream])
+
+    live_agent.live_session_handler = handler
+    events: list[assist_pipeline.PipelineEvent] = []
+
+    heard = await _async_run_live(hass, audio(), events)
+
+    assert received == [make_10ms_chunk(b"part1"), make_10ms_chunk(b"part2")]
+    assert tools == ["hang_up"]
+    assert session_api_ids[0].startswith("live_session_")
+    # The speech, at real time between silence
+    assert speech in heard
+    assert not heard.replace(speech, b"").strip(b"\0")
+
+    assert [event.type for event in events] == [
+        PipelineEventType.RUN_START,
+        PipelineEventType.TURN_START,
+        PipelineEventType.TURN_END,
+        PipelineEventType.CHAT_LOG_DELTA,
+        PipelineEventType.TURN_START,
+        PipelineEventType.TURN_END,
+        PipelineEventType.RUN_END,
+    ]
+    assert events[1].data == {"role": "user"}
+    assert events[3].data is not None
+    assert events[3].data["delta"]["content"] == "bye"
+    assert events[4].data == {"role": "assistant"}
+    assert events[-1].data == {"reason": "hang_up"}
+
+
+async def test_live_session_input_closed(
+    hass: HomeAssistant, live_agent: MockAudioConversationEntity
+) -> None:
+    """Test a live session that ends when the audio of the user ends."""
+    received: list[bytes] = []
+
+    async def audio() -> AsyncGenerator[bytes]:
+        yield make_10ms_chunk(b"part1")
+
+    async def handler(
+        session: conversation.LiveSession, chat_log: conversation.ChatLog
+    ) -> None:
+        received.extend([chunk async for chunk in session.audio_input])
+
+    live_agent.live_session_handler = handler
+    events: list[assist_pipeline.PipelineEvent] = []
+
+    heard = await _async_run_live(hass, audio(), events)
+
+    assert received == [make_10ms_chunk(b"part1")]
+    assert heard == b""
+    assert events[-1].type is PipelineEventType.RUN_END
+    assert events[-1].data == {"reason": "closed"}
+
+
+async def test_live_session_clear_output(
+    hass: HomeAssistant, live_agent: MockAudioConversationEntity
+) -> None:
+    """Test queued speech is dropped when the user interrupts."""
+    speech = b"\x01\x02" * 16000  # 1 second
+
+    async def audio() -> AsyncGenerator[bytes]:
+        yield make_10ms_chunk(b"part1")
+
+    async def handler(
+        session: conversation.LiveSession, chat_log: conversation.ChatLog
+    ) -> None:
+        session.audio_output.async_start(OUTPUT_FORMAT)
+        session.audio_output.async_write(speech)
+        await asyncio.sleep(0.2)
+        session.audio_output.async_clear()
+
+    live_agent.live_session_handler = handler
+    events: list[assist_pipeline.PipelineEvent] = []
+
+    heard = await _async_run_live(hass, audio(), events)
+
+    # About 200 ms and the speech that was sent ahead, not the full second
+    assert 0 < heard.count(b"\x01\x02") < 16000 // 2
+
+
+async def test_live_session_error(
+    hass: HomeAssistant, live_agent: MockAudioConversationEntity
+) -> None:
+    """Test a live session in which the conversation entity fails."""
+
+    async def audio() -> AsyncGenerator[bytes]:
+        yield make_10ms_chunk(b"part1")
+
+    async def handler(
+        session: conversation.LiveSession, chat_log: conversation.ChatLog
+    ) -> None:
+        raise HomeAssistantError("Boom")
+
+    live_agent.live_session_handler = handler
+    events: list[assist_pipeline.PipelineEvent] = []
+
+    await _async_run_live(hass, audio(), events)
+
+    assert [event.type for event in events] == [
+        PipelineEventType.RUN_START,
+        PipelineEventType.ERROR,
+        PipelineEventType.RUN_END,
+    ]
+    assert events[1].data is not None
+    assert events[1].data["code"] == "intent-failed"
+    assert events[-1].data == {"reason": "error"}
+
+
+@pytest.mark.usefixtures("init_audio_agent")
+async def test_live_session_not_supported(hass: HomeAssistant) -> None:
+    """Test a live run with a conversation entity without live sessions."""
+
+    async def audio() -> AsyncGenerator[bytes]:
+        yield make_10ms_chunk(b"part1")
+
+    events: list[assist_pipeline.PipelineEvent] = []
+    await assist_pipeline.async_pipeline_from_audio_stream(
+        hass,
+        context=Context(),
+        event_callback=events.append,
+        stt_metadata=_stt_metadata(),
+        stt_stream=audio(),
+        pipeline_id=AUDIO_AGENT_ID,
+        tts_audio_output="wav",
+        live=True,
+    )
+
+    assert [event.type for event in events] == [
+        PipelineEventType.RUN_START,
+        PipelineEventType.ERROR,
+        PipelineEventType.RUN_END,
+    ]
+    assert events[1].data == {
+        "code": "validation-error",
+        "message": "the pipeline does not support live sessions",
+    }
