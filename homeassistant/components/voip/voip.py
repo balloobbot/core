@@ -81,6 +81,7 @@ def make_protocol(
     protocol._rtp_input.opus_payload_type = call_info.opus_payload_type  # noqa: SLF001
     protocol._rtp_output.opus_payload_type = call_info.opus_payload_type  # noqa: SLF001
 
+    protocol.call_info = call_info
     protocol.rtcp_state = rtcp_state
     if protocol.rtcp_state is not None:
         # Automatically disconnect when BYE is received over RTCP

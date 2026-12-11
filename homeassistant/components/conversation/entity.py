@@ -10,7 +10,7 @@ from homeassistant.util import dt as dt_util
 
 from .chat_log import ChatLog, async_get_chat_log
 from .const import ConversationEntityFeature
-from .models import ConversationInput, ConversationResult
+from .models import ConversationInput, ConversationResult, LiveSession
 
 
 class ConversationEntity(RestoreEntity):
@@ -56,6 +56,19 @@ class ConversationEntity(RestoreEntity):
         self.async_write_ha_state()
         return await self.async_process(user_input)
 
+    @final
+    async def internal_async_handle_live_session(self, session: LiveSession) -> None:
+        """Hold a live session."""
+        self.__last_activity = dt_util.utcnow().isoformat()
+        self.async_write_ha_state()
+        with (
+            async_get_chat_session(
+                self.hass, session.conversation_id, context=session.context
+            ) as chat_session,
+            async_get_chat_log(self.hass, chat_session) as chat_log,
+        ):
+            await self.async_handle_live_session(session, chat_log)
+
     @property
     @abstractmethod
     def supported_languages(self) -> list[str] | Literal["*"]:
@@ -77,6 +90,16 @@ class ConversationEntity(RestoreEntity):
         chat_log: ChatLog,
     ) -> ConversationResult:
         """Call the API."""
+        raise NotImplementedError
+
+    async def async_handle_live_session(
+        self, session: LiveSession, chat_log: ChatLog
+    ) -> None:
+        """Hold a live session.
+
+        Return when the audio of the user has ended and the response is done.
+        The chat log has no turns: add content in the order it happens.
+        """
         raise NotImplementedError
 
     async def async_prepare(self, language: str | None = None) -> None:

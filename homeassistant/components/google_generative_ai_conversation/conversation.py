@@ -58,6 +58,9 @@ COMMAND_TIMEOUT = 60
 # Seconds to wait for each message of the response of the model
 RESPONSE_TIMEOUT = 15
 
+# Seconds a live session waits for the model to finish after the input ended
+LIVE_FINISH_TIMEOUT = 20
+
 # The transcript of the user can arrive in pieces; one that ends like this is
 # complete
 SENTENCE_ENDS = (".", "?", "!", "。", "？", "！")
@@ -158,6 +161,7 @@ class GoogleGenerativeAILiveConversationEntity(
         self._attr_supported_features = (
             conversation.ConversationEntityFeature.AUDIO_INPUT
             | conversation.ConversationEntityFeature.AUDIO_OUTPUT
+            | conversation.ConversationEntityFeature.LIVE
         )
         if self.subentry.data.get(CONF_LLM_HASS_API):
             self._attr_supported_features |= (
@@ -221,6 +225,50 @@ class GoogleGenerativeAILiveConversationEntity(
             )
 
         return conversation.async_get_result_from_chat_log(user_input, chat_log)
+
+    @override
+    async def async_handle_live_session(
+        self, session: conversation.LiveSession, chat_log: conversation.ChatLog
+    ) -> None:
+        """Hold a live session on one connection to the Live API."""
+        options = self.subentry.data
+        apis: list[str | llm.API] = []
+        if user_apis := options.get(CONF_LLM_HASS_API):
+            apis.extend([user_apis] if isinstance(user_apis, str) else user_apis)
+        if session.llm_api is not None:
+            apis.append(session.llm_api)
+
+        try:
+            await chat_log.async_provide_llm_data(
+                session.as_llm_context(DOMAIN),
+                apis,
+                options.get(CONF_PROMPT),
+                session.extra_system_prompt,
+            )
+        except conversation.ConverseError as err:
+            raise HomeAssistantError(str(err)) from err
+
+        live_session = _LiveSession(self.hass, chat_log, self.entity_id, session)
+        async with AsyncExitStack() as stack:
+            try:
+                async with asyncio.timeout(TIMEOUT_MILLIS / 1000):
+                    connection = await stack.enter_async_context(
+                        self._genai_client.aio.live.connect(
+                            model=LIVE_MODEL,
+                            config=self._create_live_config(chat_log),
+                        )
+                    )
+            except (APIError, OSError, WebSocketException) as err:
+                # pylint: disable-next=home-assistant-log-and-raise
+                LOGGER.error("Error connecting to the Live API: %r", err)
+                raise HomeAssistantError(ERROR_GETTING_RESPONSE) from err
+
+            try:
+                await live_session.async_run(connection)
+            except (APIError, WebSocketException) as err:
+                # pylint: disable-next=home-assistant-log-and-raise
+                LOGGER.error("Error in the Live session: %r", err)
+                raise HomeAssistantError(ERROR_GETTING_RESPONSE) from err
 
     def _create_live_config(self, chat_log: conversation.ChatLog) -> LiveConnectConfig:
         """Create the configuration of a Live session."""
@@ -539,6 +587,237 @@ class _LiveTurn:
         self._chat_log.async_add_user_content(
             conversation.UserContent(content=transcript)
         )
+
+
+class _LiveSession:
+    """A conversation without turns, on one connection to the Live API."""
+
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        chat_log: conversation.ChatLog,
+        agent_id: str,
+        session: conversation.LiveSession,
+    ) -> None:
+        """Initialize the session."""
+        self._hass = hass
+        self._chat_log = chat_log
+        self._agent_id = agent_id
+        self._session = session
+        self._input_ended = asyncio.Event()
+        # Set while the model does not respond
+        self._idle = asyncio.Event()
+        self._idle.set()
+        self._speaking = False
+        self._user_transcript = ""
+        self._assistant_transcript = ""
+
+    async def async_run(self, connection: AsyncSession) -> None:
+        """Hold the session until the input ends and the model is done."""
+        if history := _history_turns(self._chat_log.content[1:]):
+            await connection.send_client_content(turns=history, turn_complete=False)
+        self._session.audio_output.async_start(LIVE_OUTPUT_FORMAT)
+
+        sender = self._hass.async_create_task(
+            self._async_send_audio(connection), "google_generative_ai_live_audio"
+        )
+        receiver = self._hass.async_create_task(
+            self._async_receive(connection), "google_generative_ai_live_receive"
+        )
+        input_ended = self._hass.async_create_task(
+            self._input_ended.wait(), "google_generative_ai_live_input_ended"
+        )
+        try:
+            await asyncio.wait(
+                (receiver, input_ended), return_when=asyncio.FIRST_COMPLETED
+            )
+            if not receiver.done():
+                # The model can still say goodbye
+                with suppress(TimeoutError):
+                    async with asyncio.timeout(LIVE_FINISH_TIMEOUT):
+                        idle = self._hass.async_create_task(self._idle.wait())
+                        try:
+                            await asyncio.wait(
+                                (receiver, idle), return_when=asyncio.FIRST_COMPLETED
+                            )
+                        finally:
+                            idle.cancel()
+            if receiver.done():
+                # Raise its error. The connection closed without one otherwise
+                receiver.result()
+                if not self._input_ended.is_set():
+                    raise HomeAssistantError(ERROR_GETTING_RESPONSE)
+        finally:
+            for task in (sender, receiver, input_ended):
+                task.cancel()
+            for task in (sender, receiver):
+                with suppress(asyncio.CancelledError, APIError, WebSocketException):
+                    await task
+            await self._async_add_transcripts()
+
+    async def _async_send_audio(self, connection: AsyncSession) -> None:
+        """Send the audio of the user until it ends."""
+        pcm_format = self._session.input_format
+        mime_type = f"audio/pcm;rate={pcm_format.sample_rate}"
+        bytes_per_chunk = (
+            pcm_format.sample_rate
+            * pcm_format.sample_width
+            * pcm_format.channels
+            * MS_PER_AUDIO_CHUNK
+            // 1000
+        )
+        buffer = bytearray()
+        try:
+            async for chunk in self._session.audio_input:
+                buffer += chunk
+                while len(buffer) >= bytes_per_chunk:
+                    await connection.send_realtime_input(
+                        audio=Blob(
+                            data=bytes(buffer[:bytes_per_chunk]), mime_type=mime_type
+                        )
+                    )
+                    del buffer[:bytes_per_chunk]
+        finally:
+            self._input_ended.set()
+
+    async def _async_receive(self, connection: AsyncSession) -> None:
+        """Handle the messages of the model until the connection closes."""
+        while True:
+            received = False
+            async for message in connection.receive():
+                received = True
+                await self._async_handle_message(connection, message)
+            if not received:
+                return
+
+    async def _async_handle_message(
+        self, connection: AsyncSession, message: LiveServerMessage
+    ) -> None:
+        """Handle a message of the model."""
+        if (usage := message.usage_metadata) is not None:
+            self._chat_log.async_trace(
+                {
+                    "stats": {
+                        "input_tokens": usage.prompt_token_count,
+                        "cached_input_tokens": usage.cached_content_token_count or 0,
+                        "output_tokens": usage.response_token_count,
+                    }
+                }
+            )
+
+        if (activity := message.voice_activity) is not None:
+            if activity.voice_activity_type is VoiceActivityType.ACTIVITY_START:
+                self._session.async_turn_start("user")
+            elif activity.voice_activity_type is VoiceActivityType.ACTIVITY_END:
+                self._session.async_turn_end("user")
+
+        if message.go_away is not None:
+            LOGGER.warning(
+                "The Live API closes the session in %s", message.go_away.time_left
+            )
+
+        if (content := message.server_content) is not None:
+            if content.interrupted:
+                # The user talks over the model
+                self._session.audio_output.async_clear()
+                await self._async_end_response()
+            if content.input_transcription and content.input_transcription.text:
+                self._user_transcript += content.input_transcription.text
+            if content.model_turn:
+                for part in content.model_turn.parts or []:
+                    if part.inline_data and part.inline_data.data:
+                        await self._async_start_response()
+                        self._session.audio_output.async_write(part.inline_data.data)
+            if content.output_transcription and content.output_transcription.text:
+                await self._async_start_response()
+                self._assistant_transcript += content.output_transcription.text
+            if content.generation_complete:
+                await self._async_add_transcripts()
+            if content.turn_complete:
+                await self._async_end_response()
+
+        if message.tool_call is not None:
+            await self._async_start_response()
+            await self._async_call_tools(connection, message)
+
+    async def _async_start_response(self) -> None:
+        """Mark that the model responds."""
+        self._idle.clear()
+        if self._speaking:
+            return
+        self._speaking = True
+        # The user spoke before the model responds
+        await self._async_add_user_transcript()
+        self._session.async_turn_start("assistant")
+
+    async def _async_end_response(self) -> None:
+        """Mark that the model is done or was interrupted."""
+        await self._async_add_transcripts()
+        if self._speaking:
+            self._speaking = False
+            self._session.async_turn_end("assistant")
+        self._idle.set()
+
+    async def _async_call_tools(
+        self, connection: AsyncSession, message: LiveServerMessage
+    ) -> None:
+        """Call the tools that the model asks for and send the results."""
+        if TYPE_CHECKING:
+            assert message.tool_call is not None
+        await self._async_add_transcripts()
+        tool_calls = [
+            llm.ToolInput(
+                id=call.id or ulid_now(),
+                tool_name=call.name or "",
+                tool_args=call.args or {},
+            )
+            for call in message.tool_call.function_calls or []
+        ]
+        results = [
+            content
+            async for content in self._chat_log.async_add_delta_content_stream(
+                self._agent_id, _async_one_delta({"tool_calls": tool_calls})
+            )
+            if isinstance(content, conversation.ToolResultContent)
+        ]
+        await connection.send_tool_response(
+            function_responses=[
+                FunctionResponse(
+                    id=result.tool_call_id,
+                    name=result.tool_name,
+                    response=_validate_tool_results(
+                        {"data": result.result.data, "error": result.result.error}
+                    ),
+                )
+                for result in results
+            ]
+        )
+
+    async def _async_add_user_transcript(self) -> None:
+        """Add what the user said to the chat log."""
+        if transcript := self._user_transcript.strip():
+            self._user_transcript = ""
+            self._chat_log.async_add_user_content(
+                conversation.UserContent(content=transcript)
+            )
+
+    async def _async_add_transcripts(self) -> None:
+        """Add what the user and the model said to the chat log."""
+        await self._async_add_user_transcript()
+        if transcript := self._assistant_transcript.strip():
+            self._assistant_transcript = ""
+            async for _content in self._chat_log.async_add_delta_content_stream(
+                self._agent_id, _async_one_delta({"content": transcript})
+            ):
+                pass
+
+
+async def _async_one_delta(
+    delta: conversation.AssistantContentDeltaDict,
+) -> AsyncGenerator[conversation.AssistantContentDeltaDict]:
+    """Yield one assistant message as chat log deltas."""
+    yield {"role": "assistant"}
+    yield delta
 
 
 def _history_turns(

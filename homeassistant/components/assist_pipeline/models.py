@@ -25,6 +25,9 @@ class PipelineEventType(StrEnum):
     INTENT_END = "intent-end"
     TTS_START = "tts-start"
     TTS_END = "tts-end"
+    TURN_START = "turn-start"
+    TURN_END = "turn-end"
+    CHAT_LOG_DELTA = "chat-log-delta"
     ERROR = "error"
 
 

@@ -36,6 +36,7 @@ from .models import (
     ConversationAudioOutput,
     ConversationInput,
     ConversationResult,
+    LiveSession,
 )
 from .trace import (
     ConversationTraceEvent,
@@ -186,6 +187,29 @@ async def async_converse(
 
         trace.set_result(**result.as_dict())
         return result
+
+
+async def async_converse_live(hass: HomeAssistant, session: LiveSession) -> None:
+    """Hold a live session with a conversation entity.
+
+    Returns when the session is over. Cancel it to close the session at once.
+    """
+    agent = async_get_agent(hass, session.agent_id)
+    if not isinstance(
+        agent, ConversationEntity
+    ) or ConversationEntityFeature.LIVE not in ConversationEntityFeature(
+        agent.supported_features or 0
+    ):
+        raise ValueError(f"Agent {session.agent_id} does not support live sessions")
+
+    agent.async_set_context(session.context)
+    with async_conversation_trace() as trace:
+        trace.add_event(
+            ConversationTraceEvent(
+                ConversationTraceEventType.ASYNC_PROCESS, session.as_dict()
+            )
+        )
+        await agent.internal_async_handle_live_session(session)
 
 
 type IntentSourceConfig = dict[str, dict[str, Any]]

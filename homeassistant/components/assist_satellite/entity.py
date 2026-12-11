@@ -478,8 +478,12 @@ class AssistSatelliteEntity(entity.Entity):
         context: Context | None = None,
         audio_settings: AudioSettings | None = None,
         wake_word_audio_ms: int | None = None,
+        live: bool = False,
     ) -> None:
         """Triggers an Assist pipeline in Home Assistant from a satellite.
+
+        A live run is one session: audio_stream and the response audio stay
+        open until the conversation entity hangs up or the stream ends.
 
         silence_seconds in audio_settings is always taken from the satellite's
         VAD sensitivity.
@@ -571,6 +575,7 @@ class AssistSatelliteEntity(entity.Entity):
                         start_stage=start_stage,
                         end_stage=end_stage,
                         conversation_extra_system_prompt=extra_system_prompt,
+                        live=live,
                     ),
                     f"{self.entity_id}_pipeline",
                 )
@@ -597,7 +602,11 @@ class AssistSatelliteEntity(entity.Entity):
     @callback
     def _internal_on_pipeline_event(self, event: PipelineEvent) -> None:
         """Set state based on pipeline stage."""
-        if event.type is PipelineEventType.WAKE_WORD_START:
+        if event.type is PipelineEventType.RUN_START:
+            if event.data and event.data.get("live"):
+                # A live session has no stages
+                self._set_state(AssistSatelliteState.LISTENING)
+        elif event.type is PipelineEventType.WAKE_WORD_START:
             # Only return to idle if we're not currently responding.
             # The state will return to idle in tts_response_finished.
             if self.state != AssistSatelliteState.RESPONDING:

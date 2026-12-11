@@ -123,8 +123,12 @@ async def async_pipeline_from_audio_stream(
     start_stage: PipelineStage = PipelineStage.STT,
     end_stage: PipelineStage = PipelineStage.TTS,
     conversation_extra_system_prompt: str | None = None,
+    live: bool = False,
 ) -> None:
     """Create an audio pipeline from an audio stream.
+
+    A live run is one session with the conversation entity of the pipeline: the
+    audio of the user and of the entity stay open until the session ends.
 
     Raises PipelineNotFound if no pipeline is found.
     """
@@ -151,6 +155,7 @@ async def async_pipeline_from_audio_stream(
                 tts_audio_output=tts_audio_output,
                 wake_word_settings=wake_word_settings,
                 audio_settings=audio_settings or AudioSettings(),
+                live=live,
             ),
         )
         await pipeline_input.execute(validate=True)

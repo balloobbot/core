@@ -17,6 +17,7 @@ class PipelineController(Protocol):
     """Home Assistant services exposed to a pipeline processor."""
 
     wake_word_verification: str | None
+    end_reason: str | None
 
     @property
     def hass(self) -> HomeAssistant:

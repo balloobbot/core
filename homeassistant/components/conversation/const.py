@@ -22,6 +22,7 @@ class ConversationEntityFeature(IntFlag):
     CONTROL = 1
     AUDIO_INPUT = 2
     AUDIO_OUTPUT = 4
+    LIVE = 8
 
 
 METADATA_CUSTOM_SENTENCE = "hass_custom_sentence"

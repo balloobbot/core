@@ -91,7 +91,7 @@ def async_create_tts_stream(
 @callback
 def async_text_to_speech(
     host: PipelineController,
-    tts_stream: tts.ResultStream,
+    tts_stream: tts.ResultStream | tts.AudioStream,
     tts_input: str,
     *,
     engine: str | None,
@@ -112,10 +112,11 @@ def async_text_to_speech(
         )
     )
 
-    if override_media_path:
-        tts_stream.async_override_result(override_media_path)
-    elif not streamed:
-        tts_stream.async_set_message(tts_input)
+    if isinstance(tts_stream, tts.ResultStream):
+        if override_media_path:
+            tts_stream.async_override_result(override_media_path)
+        elif not streamed:
+            tts_stream.async_set_message(tts_input)
 
     tts_output = {
         "media_id": tts_stream.media_source_id,

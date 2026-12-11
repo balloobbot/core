@@ -833,7 +833,7 @@ class EsphomeAssistSatellite(
 
     async def _stream_tts_audio(
         self,
-        tts_result: tts.ResultStream,
+        tts_result: tts.ResultStream | tts.AudioStream,
         sample_rate: int = 16000,
         sample_width: int = 2,
         sample_channels: int = 1,
