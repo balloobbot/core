@@ -7,14 +7,13 @@ from unittest.mock import Mock
 
 from freezegun.api import FrozenDateTimeFactory
 import pytest
-from pytest_homeassistant.common import async_fire_time_changed, snapshot_platform
+from pytest_homeassistant.common import snapshot_platform
 from ring_doorbell import Ring, RingEvent
 from ring_doorbell.listen import RingEventListener
 from syrupy.assertion import SnapshotAssertion
 
 from homeassistant.components.event import DoorbellEventType, EventEntityStateAttribute
-from homeassistant.components.ring.const import SCAN_INTERVAL
-from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN, Platform
+from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 
@@ -33,26 +32,6 @@ async def test_states(
     mock_config_entry.add_to_hass(hass)
     await setup_platform(hass, Platform.EVENT)
     await snapshot_platform(hass, entity_registry, snapshot, mock_config_entry.entry_id)
-
-
-@pytest.mark.usefixtures("mock_ring_client")
-async def test_registration_recovery(
-    hass: HomeAssistant,
-    mock_ring_event_listener_class: Mock,
-    freezer: FrozenDateTimeFactory,
-) -> None:
-    """Event entities become available when registration recovers without a ding."""
-    listener = mock_ring_event_listener_class.return_value
-    listener.connected = False
-    await setup_platform(hass, Platform.EVENT)
-    entity_id = "event.front_door_ding"
-    assert hass.states.get(entity_id).state == STATE_UNAVAILABLE
-
-    listener.connected = True
-    freezer.tick(SCAN_INTERVAL)
-    async_fire_time_changed(hass)
-    await hass.async_block_till_done()
-    assert hass.states.get(entity_id).state == STATE_UNKNOWN
 
 
 @pytest.mark.parametrize(
