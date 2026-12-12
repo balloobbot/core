@@ -5,6 +5,7 @@
   "codeowners": ["@synesthesiam", "@arturpragacz"],
   "dependencies": [
     "conversation",
+    "ffmpeg",
     "http",
     "stt",
     "tts",

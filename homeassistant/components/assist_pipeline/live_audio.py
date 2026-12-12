@@ -9,13 +9,9 @@ from typing import Any
 
 from aiohttp import web
 
+from homeassistant.components.ffmpeg import PcmFormat, async_convert_audio
 from homeassistant.components.http import KEY_HASS, HomeAssistantView
-from homeassistant.components.tts import (
-    PcmFormat,
-    TextToSpeechCommonOption,
-    # The converter has no public home yet
-    _async_convert_audio,
-)
+from homeassistant.components.tts import TextToSpeechCommonOption
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.util.hass_dict import HassKey
@@ -71,7 +67,7 @@ class LiveAudioStream:
             return
         pcm_format, audio_stream = source
         options = self._options
-        converted = _async_convert_audio(
+        converted = async_convert_audio(
             self.hass,
             None,
             audio_stream,
