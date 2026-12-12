@@ -55,7 +55,6 @@ from .models import (
     ConversationResult,
     LiveAudioOutput,
     LiveSession,
-    LiveTurnRole,
 )
 from .services import async_setup_services
 from .trace import ConversationTraceEventType, async_conversation_trace_append
@@ -84,7 +83,6 @@ __all__ = [
     "ConverseError",
     "LiveAudioOutput",
     "LiveSession",
-    "LiveTurnRole",
     "SystemContent",
     "ToolResultContent",
     "ToolResultContentDeltaDict",

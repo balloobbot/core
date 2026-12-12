@@ -297,8 +297,6 @@ class _LiveSessionProcessor:
             llm_api=LiveSessionAPI(self.host.hass, self._async_hang_up),
             start_message=self.host.live_start_message,
             extra_system_prompt=request.conversation_extra_system_prompt,
-            async_turn_start=self._async_turn_start,
-            async_turn_end=self._async_turn_end,
         )
 
         @callback
@@ -347,17 +345,3 @@ class _LiveSessionProcessor:
     def _async_hang_up(self) -> None:
         """End the input. The entity finishes its response and returns."""
         self._hung_up.set()
-
-    @callback
-    def _async_turn_start(self, role: conversation.LiveTurnRole) -> None:
-        """Forward the start of a turn."""
-        self.host.process_event(
-            PipelineEvent(PipelineEventType.TURN_START, {"role": role})
-        )
-
-    @callback
-    def _async_turn_end(self, role: conversation.LiveTurnRole) -> None:
-        """Forward the end of a turn."""
-        self.host.process_event(
-            PipelineEvent(PipelineEventType.TURN_END, {"role": role})
-        )

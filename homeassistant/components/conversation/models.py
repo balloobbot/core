@@ -141,13 +141,6 @@ class LiveAudioOutput(Protocol):
         """Drop the queued speech, for example when the user interrupts."""
 
 
-type LiveTurnRole = Literal["user", "assistant"]
-
-
-def _ignore_turn(role: LiveTurnRole) -> None:
-    """Ignore a turn signal."""
-
-
 @dataclass(slots=True)
 class LiveSession:
     """A conversation in which the user and the entity hear each other all the time.
@@ -191,12 +184,6 @@ class LiveSession:
 
     start_message: str | None = None
     """Message that the entity says first, for example to greet a caller."""
-
-    async_turn_start: Callable[[LiveTurnRole], None] = _ignore_turn
-    """Signal that the user or the entity starts to talk. Optional."""
-
-    async_turn_end: Callable[[LiveTurnRole], None] = _ignore_turn
-    """Signal that the user or the entity stops talking. Optional."""
 
     def as_dict(self) -> dict[str, Any]:
         """Return the session as a dict."""

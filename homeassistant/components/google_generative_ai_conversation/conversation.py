@@ -724,12 +724,6 @@ class _LiveSession:
                 }
             )
 
-        if (activity := message.voice_activity) is not None:
-            if activity.voice_activity_type is VoiceActivityType.ACTIVITY_START:
-                self._session.async_turn_start("user")
-            elif activity.voice_activity_type is VoiceActivityType.ACTIVITY_END:
-                self._session.async_turn_end("user")
-
         if message.go_away is not None:
             LOGGER.warning(
                 "The Live API closes the session in %s", message.go_away.time_left
@@ -767,14 +761,11 @@ class _LiveSession:
         self._speaking = True
         # The user spoke before the model responds
         await self._async_add_user_transcript()
-        self._session.async_turn_start("assistant")
 
     async def _async_end_response(self) -> None:
         """Mark that the model is done or was interrupted."""
         await self._async_add_transcripts()
-        if self._speaking:
-            self._speaking = False
-            self._session.async_turn_end("assistant")
+        self._speaking = False
         self._idle.set()
 
     async def _async_call_tools(

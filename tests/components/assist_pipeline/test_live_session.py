@@ -115,12 +115,8 @@ async def test_live_session_hang_up(
         received.append(await anext(stream))
         received.append(await anext(stream))
 
-        session.async_turn_start("user")
-        session.async_turn_end("user")
         chat_log.async_add_user_content(conversation.UserContent(content="bye"))
-        session.async_turn_start("assistant")
         session.audio_output.async_write(speech)
-        session.async_turn_end("assistant")
 
         result = await chat_log.llm_api.async_call_tool(
             llm.ToolInput(tool_name="hang_up", tool_args={})
@@ -144,17 +140,11 @@ async def test_live_session_hang_up(
 
     assert [event.type for event in events] == [
         PipelineEventType.RUN_START,
-        PipelineEventType.TURN_START,
-        PipelineEventType.TURN_END,
         PipelineEventType.CHAT_LOG_DELTA,
-        PipelineEventType.TURN_START,
-        PipelineEventType.TURN_END,
         PipelineEventType.RUN_END,
     ]
-    assert events[1].data == {"role": "user"}
-    assert events[3].data is not None
-    assert events[3].data["delta"]["content"] == "bye"
-    assert events[4].data == {"role": "assistant"}
+    assert events[1].data is not None
+    assert events[1].data["delta"]["content"] == "bye"
     assert events[-1].data == {"reason": "hang_up"}
 
 
