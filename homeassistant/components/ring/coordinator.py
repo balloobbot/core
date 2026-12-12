@@ -149,7 +149,6 @@ class RingListenCoordinator(BaseDataUpdateCoordinatorProtocol):
         self._listeners: dict[CALLBACK_TYPE, tuple[CALLBACK_TYPE, object | None]] = {}
         self._listen_callback_id: int | None = None
 
-        self._last_connected = False
         self.config_entry = config_entry
         self.start_timeout = 10
         self.config_entry.async_on_unload(self.async_shutdown)
@@ -160,10 +159,8 @@ class RingListenCoordinator(BaseDataUpdateCoordinatorProtocol):
 
     @callback
     def _check_connection(self, _now: datetime) -> None:
-        """Update event availability when the receiver reconnects without an event."""
-        if self.event_listener.connected != self._last_connected:
-            self._last_connected = self.event_listener.connected
-            self._async_update_listeners()
+        """Refresh availability even if a push changed it between checks."""
+        self._async_update_listeners()
 
     def index_alerts(self) -> None:
         "Index the active alerts."
@@ -199,7 +196,6 @@ class RingListenCoordinator(BaseDataUpdateCoordinatorProtocol):
             self._on_event
         )
         self.index_alerts()
-        self._last_connected = self.event_listener.connected
         # Update the listeners so they switch from Unavailable to Unknown
         self._async_update_listeners()
 

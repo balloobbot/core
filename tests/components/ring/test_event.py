@@ -55,6 +55,44 @@ async def test_registration_recovery(
     assert hass.states.get(entity_id).state == STATE_UNKNOWN
 
 
+async def test_disconnect_after_event_between_connection_checks(
+    hass: HomeAssistant,
+    mock_ring_client: Mock,
+    mock_ring_event_listener_class: Mock,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """A brief reconnect between checks cannot leave the event entity available."""
+    listener = mock_ring_event_listener_class.return_value
+    listener.connected = False
+    await setup_platform(hass, Platform.EVENT)
+    entity_id = "event.front_door_ding"
+    assert hass.states.get(entity_id).state == STATE_UNAVAILABLE
+
+    listener.connected = True
+    event = RingEvent(
+        1,
+        FRONT_DOOR_DEVICE_ID,
+        "Front Door",
+        "doorbell",
+        time.time(),
+        180,
+        kind="ding",
+        state="ringing",
+    )
+    mock_ring_client.active_alerts.return_value = [event]
+    listener.add_notification_callback.call_args.args[0](event)
+    assert (
+        hass.states.get(entity_id).attributes[EventEntityStateAttribute.EVENT_TYPE]
+        == DoorbellEventType.RING
+    )
+
+    listener.connected = False
+    freezer.tick(SCAN_INTERVAL)
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert hass.states.get(entity_id).state == STATE_UNAVAILABLE
+
+
 @pytest.mark.parametrize(
     ("device_id", "device_name", "alert_kind", "device_class", "event_type"),
     [
