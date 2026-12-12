@@ -36,8 +36,9 @@ END_REASON_ERROR = "error"
 LIVE_SESSION_PROMPT = (
     "You are in a live voice call with the user. "
     "Keep your answers short, as in a spoken conversation. "
-    "When the conversation is over, say goodbye and then call the hang_up tool "
-    "to end the call."
+    "The user can interrupt you. Then stop and listen, the call continues. "
+    "Call the hang_up tool only after the user says goodbye or asks to end the "
+    "call. Say goodbye before you call it."
 )
 
 _OUTPUT_CHUNK_MS = 20
@@ -55,8 +56,8 @@ class _HangUpTool(llm.Tool):
 
     name = "hang_up"
     description = (
-        "End the voice call. Use it when the conversation is over, "
-        "for example after the user says goodbye."
+        "End the voice call. Use it only after the user says goodbye or asks "
+        "to end the call."
     )
     parameters = probatio.Schema({})
     integration = DOMAIN
