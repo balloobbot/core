@@ -44,6 +44,7 @@ async def _async_run_live(
     audio: AsyncGenerator[bytes],
     events: list[assist_pipeline.PipelineEvent],
     live_greeting: bool = False,
+    live_start_message: str | None = None,
 ) -> bytes:
     """Hold a live session and return the audio that a satellite hears."""
     heard = bytearray()
@@ -73,6 +74,7 @@ async def _async_run_live(
         tts_audio_output="wav",
         live=True,
         live_greeting=live_greeting,
+        live_start_message=live_start_message,
     )
     if listener is not None:
         async with asyncio.timeout(5):
@@ -288,6 +290,28 @@ async def test_live_session_greeting(
     await _async_run_live(hass, audio(), [], live_greeting=live_greeting)
 
     assert greet == [live_greeting]
+
+
+async def test_live_session_start_message(
+    hass: HomeAssistant, live_agent: MockAudioConversationEntity
+) -> None:
+    """Test that the conversation entity gets the message to say first."""
+    start_messages: list[str | None] = []
+
+    async def audio() -> AsyncGenerator[bytes]:
+        yield make_10ms_chunk(b"part1")
+
+    async def handler(
+        session: conversation.LiveSession, chat_log: conversation.ChatLog
+    ) -> None:
+        start_messages.append(session.start_message)
+        async for _chunk in session.audio_input:
+            pass
+
+    live_agent.live_session_handler = handler
+    await _async_run_live(hass, audio(), [], live_start_message="Is the door open?")
+
+    assert start_messages == ["Is the door open?"]
 
 
 @pytest.mark.usefixtures("init_audio_agent")

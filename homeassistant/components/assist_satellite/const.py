@@ -31,6 +31,9 @@ class AssistSatelliteEntityFeature(IntFlag):
     START_CONVERSATION = 2
     """Device supports starting conversations."""
 
+    START_LIVE_SESSION = 4
+    """Device supports starting live sessions."""
+
 
 class AssistSatelliteService(StrEnum):
     """Store keys for assist satellite services."""

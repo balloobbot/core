@@ -192,6 +192,9 @@ class LiveSession:
     greet: bool = False
     """The entity speaks first, for example to greet a caller."""
 
+    start_message: str | None = None
+    """Message that the entity says first, in place of a greeting."""
+
     async_turn_start: Callable[[LiveTurnRole], None] = _ignore_turn
     """Signal that the user or the entity starts to talk. Optional."""
 

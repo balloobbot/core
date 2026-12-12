@@ -23,10 +23,14 @@ from homeassistant.components.assist_pipeline import (
 from homeassistant.components.assist_satellite import (
     AssistSatelliteAnnouncement,
     AssistSatelliteAnswer,
+    AssistSatelliteEntityFeature,
     SatelliteBusyError,
 )
 from homeassistant.components.assist_satellite.const import DOMAIN, PREANNOUNCE_URL
-from homeassistant.components.assist_satellite.entity import AssistSatelliteState
+from homeassistant.components.assist_satellite.entity import (
+    LIVE_ASK_QUESTION_PROMPT,
+    AssistSatelliteState,
+)
 from homeassistant.components.media_source import PlayMedia
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import Context, HomeAssistant
@@ -1357,3 +1361,199 @@ async def test_wake_word_start_keeps_responding(
     entity.tts_response_finished()
     state = hass.states.get(ENTITY_ID)
     assert state.state == AssistSatelliteState.IDLE
+
+
+@pytest.fixture
+def live_entity(entity: MockAssistSatellite) -> Generator[MockAssistSatellite]:
+    """Return a satellite that starts live sessions, with a live pipeline."""
+    entity._attr_supported_features |= AssistSatelliteEntityFeature.START_LIVE_SESSION
+    with patch(
+        "homeassistant.components.assist_satellite.entity.async_pipeline_supports_live",
+        return_value=True,
+    ):
+        yield entity
+
+
+def _chat_log_delta(**delta: str) -> PipelineEvent:
+    """Return the event for a chat log delta of a live session."""
+    return PipelineEvent(PipelineEventType.CHAT_LOG_DELTA, {"delta": delta})
+
+
+async def test_ask_question_live_session(
+    hass: HomeAssistant, init_components: ConfigEntry, live_entity: MockAssistSatellite
+) -> None:
+    """Test that the conversation entity asks the question in a live session."""
+    live_sessions: list[tuple[str | None, str | None]] = []
+
+    async def async_start_live_session(start_message: str | None) -> None:
+        live_sessions.append((start_message, live_entity._extra_system_prompt))
+        # What the user says before the question is not the answer
+        live_entity._internal_on_pipeline_event(
+            _chat_log_delta(role="user", content="Hello?")
+        )
+        live_entity._internal_on_pipeline_event(_chat_log_delta(role="assistant"))
+        live_entity._internal_on_pipeline_event(
+            _chat_log_delta(content="Is the door open?")
+        )
+        live_entity._internal_on_pipeline_event(
+            _chat_log_delta(role="user", content="Yes.")
+        )
+        live_entity._internal_on_pipeline_event(
+            _chat_log_delta(role="user", content="Goodbye.")
+        )
+        live_entity._internal_on_pipeline_event(
+            PipelineEvent(PipelineEventType.RUN_END)
+        )
+
+    with (
+        patch.object(
+            live_entity, "async_start_live_session", new=async_start_live_session
+        ),
+        patch.object(live_entity, "async_start_conversation") as start_conversation,
+    ):
+        response = await hass.services.async_call(
+            DOMAIN,
+            "ask_question",
+            {
+                "entity_id": ENTITY_ID,
+                "question": "Is the door open?",
+                "answers": [
+                    {"id": "yes", "sentences": ["yes"]},
+                    {"id": "no", "sentences": ["no"]},
+                ],
+            },
+            blocking=True,
+            return_response=True,
+        )
+
+    assert response == asdict(AssistSatelliteAnswer(id="yes", sentence="Yes."))
+    assert live_sessions == [("Is the door open?", LIVE_ASK_QUESTION_PROMPT)]
+    start_conversation.assert_not_called()
+    assert live_entity._extra_system_prompt is None
+    assert live_entity.state == AssistSatelliteState.IDLE
+
+
+async def test_ask_question_live_session_no_answer(
+    hass: HomeAssistant, init_components: ConfigEntry, live_entity: MockAssistSatellite
+) -> None:
+    """Test a live session for a question that the user does not answer."""
+
+    async def async_start_live_session(start_message: str | None) -> None:
+        raise TimeoutError
+
+    with (
+        patch.object(
+            live_entity, "async_start_live_session", new=async_start_live_session
+        ),
+        pytest.raises(TimeoutError),
+    ):
+        await hass.services.async_call(
+            DOMAIN,
+            "ask_question",
+            {"entity_id": ENTITY_ID, "question": "Is the door open?"},
+            blocking=True,
+            return_response=True,
+        )
+
+    # The next run does not get the prompt of the question
+    assert live_entity._extra_system_prompt is None
+    assert live_entity.state == AssistSatelliteState.IDLE
+
+
+async def test_ask_question_media_no_live_session(
+    hass: HomeAssistant, init_components: ConfigEntry, live_entity: MockAssistSatellite
+) -> None:
+    """Test that a question with media plays as an announcement."""
+
+    async def async_start_conversation(start_announcement):
+        live_entity._ask_question_future.set_result("yes")
+
+    with (
+        patch(
+            "homeassistant.components.media_source.async_resolve_media",
+            return_value=PlayMedia(
+                url="https://www.home-assistant.io/resolved.mp3",
+                mime_type="audio/mp3",
+            ),
+        ),
+        patch.object(
+            live_entity, "async_start_conversation", new=async_start_conversation
+        ),
+        patch.object(live_entity, "async_start_live_session") as start_live_session,
+    ):
+        response = await hass.services.async_call(
+            DOMAIN,
+            "ask_question",
+            {"entity_id": ENTITY_ID, "question_media_id": "media-source://given"},
+            blocking=True,
+            return_response=True,
+        )
+
+    assert response == asdict(AssistSatelliteAnswer(id=None, sentence="yes"))
+    start_live_session.assert_not_called()
+
+
+async def test_ask_question_live_run_keeps_stages(
+    hass: HomeAssistant, init_components: ConfigEntry, live_entity: MockAssistSatellite
+) -> None:
+    """Test that the live run for a question is not cut to speech-to-text."""
+
+    async def async_start_live_session(start_message: str | None) -> None:
+        await live_entity.async_accept_pipeline_from_satellite(
+            object(), live=True, live_start_message=start_message
+        )
+
+    with (
+        patch.object(
+            live_entity, "async_start_live_session", new=async_start_live_session
+        ),
+        patch(
+            "homeassistant.components.assist_satellite.entity.async_pipeline_from_audio_stream"
+        ) as mock_pipeline,
+        patch("homeassistant.components.assist_satellite.entity.ANSWER_TIMEOUT", 0),
+        pytest.raises(HomeAssistantError),
+    ):
+        await hass.services.async_call(
+            DOMAIN,
+            "ask_question",
+            {"entity_id": ENTITY_ID, "question": "Is the door open?"},
+            blocking=True,
+            return_response=True,
+        )
+
+    kwargs = mock_pipeline.call_args.kwargs
+    assert kwargs["live"] is True
+    assert kwargs["live_start_message"] == "Is the door open?"
+    assert kwargs["end_stage"] is PipelineStage.TTS
+    assert kwargs["conversation_extra_system_prompt"] == LIVE_ASK_QUESTION_PROMPT
+
+
+async def test_start_conversation_live_session(
+    hass: HomeAssistant, init_components: ConfigEntry, live_entity: MockAssistSatellite
+) -> None:
+    """Test that the conversation entity says the start message in a live session."""
+    live_sessions: list[tuple[str | None, str | None]] = []
+
+    async def async_start_live_session(start_message: str | None) -> None:
+        live_sessions.append((start_message, live_entity._extra_system_prompt))
+
+    await async_update_pipeline(
+        hass, async_get_pipeline(hass), conversation_engine="conversation.some_llm"
+    )
+
+    with patch.object(
+        live_entity, "async_start_live_session", new=async_start_live_session
+    ):
+        await hass.services.async_call(
+            DOMAIN,
+            "start_conversation",
+            {
+                "entity_id": ENTITY_ID,
+                "start_message": "The laundry is done.",
+                "extra_system_prompt": "The user is in the kitchen.",
+            },
+            blocking=True,
+        )
+
+    assert live_sessions == [("The laundry is done.", "The user is in the kitchen.")]
+    assert not live_entity.start_conversations

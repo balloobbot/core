@@ -22,6 +22,7 @@ from homeassistant.components.assist_pipeline import (
     async_get_pipeline,
     async_get_selected_pipeline_id,
     async_pipeline_from_audio_stream,
+    async_pipeline_supports_live,
     vad,
 )
 from homeassistant.components.media_player import async_process_play_media_url
@@ -38,6 +39,17 @@ _LOGGER = logging.getLogger(__name__)
 
 # Time that the user has to answer a question, in seconds
 ANSWER_TIMEOUT = 60
+
+# Prompt for the conversation entity that asks a question in a live session
+LIVE_ASK_QUESTION_PROMPT = (
+    "You called the user to ask one question for an automation. "
+    "Ask the question and listen to the answer. "
+    "The automation gets the answer and acts on it. "
+    "Do not act on the answer yourself: in this call, hang_up is the only tool "
+    "that you can call. Do not start another subject. "
+    "When the user has answered, thank the user in a few words and then call "
+    "the hang_up tool. The user does not have to say goodbye in this call."
+)
 
 
 class AssistSatelliteState(StrEnum):
@@ -145,6 +157,7 @@ class AssistSatelliteEntity(entity.Entity):
     _attr_tts_options: dict[str, Any] | None = None
     _pipeline_task: asyncio.Task | None = None
     _ask_question_future: asyncio.Future[str | None] | None = None
+    _live_question_asked: bool = True
 
     __assist_satellite_state = AssistSatelliteState.IDLE
 
@@ -279,7 +292,9 @@ class AssistSatelliteEntity(entity.Entity):
         If preannounce is True, a sound is played before the start message or media.
         If preannounce_media_id is provided, it overrides the default sound.
 
-        Calls async_start_conversation.
+        Calls async_start_conversation. A satellite that starts live sessions
+        gets a call to async_start_live_session when the pipeline supports them
+        and no media is given. The conversation entity then says the message.
         """
         # A busy satellite keeps its pipeline, which can hold the answer to a question
         if self._is_announcing:
@@ -298,11 +313,14 @@ class AssistSatelliteEntity(entity.Entity):
         if start_message is None:
             start_message = ""
 
-        announcement = await self._resolve_announcement_media_id(
-            start_message,
-            start_media_id,
-            preannounce_media_id=preannounce_media_id if preannounce else None,
-        )
+        announcement: AssistSatelliteAnnouncement | None = None
+        # In a live session, the conversation entity says the start message
+        if start_media_id or not self._async_starts_live_session():
+            announcement = await self._resolve_announcement_media_id(
+                start_message,
+                start_media_id,
+                preannounce_media_id=preannounce_media_id if preannounce else None,
+            )
 
         if self._is_announcing:
             raise SatelliteBusyError
@@ -314,7 +332,7 @@ class AssistSatelliteEntity(entity.Entity):
         # context of incoming message
         if extra_system_prompt is not None:
             self._extra_system_prompt = extra_system_prompt
-        else:
+        elif announcement is not None:
             self._extra_system_prompt = start_message or None
 
         with (
@@ -324,7 +342,7 @@ class AssistSatelliteEntity(entity.Entity):
         ):
             self._conversation_id = session.conversation_id
 
-            if start_message:
+            if start_message and announcement is not None:
                 chat_log.async_add_assistant_content_without_tools(
                     conversation.AssistantContent(
                         agent_id=self.entity_id, content=start_message
@@ -332,7 +350,10 @@ class AssistSatelliteEntity(entity.Entity):
                 )
 
         try:
-            await self.async_start_conversation(announcement)
+            if announcement is None:
+                await self.async_start_live_session(start_message or None)
+            else:
+                await self.async_start_conversation(announcement)
         except Exception:
             # Clear prompt on error
             self._conversation_id = None
@@ -347,6 +368,22 @@ class AssistSatelliteEntity(entity.Entity):
     ) -> None:
         """Start a conversation from the satellite."""
         raise NotImplementedError
+
+    async def async_start_live_session(self, start_message: str | None) -> None:
+        """Start a live session from the satellite.
+
+        The conversation entity says start_message first. Without a message,
+        it greets the user.
+        """
+        raise NotImplementedError
+
+    @callback
+    def _async_starts_live_session(self) -> bool:
+        """Return whether the satellite starts a conversation as a live session."""
+        return bool(
+            (self.supported_features or 0)
+            & AssistSatelliteEntityFeature.START_LIVE_SESSION
+        ) and async_pipeline_supports_live(self.hass, self._resolve_pipeline())
 
     async def async_internal_ask_question(
         self,
@@ -367,7 +404,9 @@ class AssistSatelliteEntity(entity.Entity):
         If preannounce is True, a sound is played before the start message or media.
         If preannounce_media_id is provided, it overrides the default sound.
 
-        Calls async_start_conversation.
+        Calls async_start_conversation. A satellite that starts live sessions
+        gets a call to async_start_live_session when the pipeline supports them
+        and no media is given. The conversation entity then says the message.
         """
         # A busy satellite keeps its pipeline, which can hold the answer to a question
         if self._is_announcing:
@@ -378,11 +417,14 @@ class AssistSatelliteEntity(entity.Entity):
         if question is None:
             question = ""
 
-        announcement = await self._resolve_announcement_media_id(
-            question,
-            question_media_id,
-            preannounce_media_id=preannounce_media_id if preannounce else None,
-        )
+        announcement: AssistSatelliteAnnouncement | None = None
+        # In a live session, the conversation entity asks the question
+        if question_media_id or not self._async_starts_live_session():
+            announcement = await self._resolve_announcement_media_id(
+                question,
+                question_media_id,
+                preannounce_media_id=preannounce_media_id if preannounce else None,
+            )
 
         if self._is_announcing:
             raise SatelliteBusyError
@@ -392,8 +434,15 @@ class AssistSatelliteEntity(entity.Entity):
         self._ask_question_future = asyncio.Future()
 
         try:
-            # Wait for announcement to finish
-            await self.async_start_conversation(announcement)
+            if announcement is None:
+                self._extra_system_prompt = LIVE_ASK_QUESTION_PROMPT
+                # What the user says before the question is not the answer
+                self._live_question_asked = not question
+                # Wait for the live session to end
+                await self.async_start_live_session(question or None)
+            else:
+                # Wait for announcement to finish
+                await self.async_start_conversation(announcement)
 
             # Wait for response text
             response_text: str | None = None
@@ -418,6 +467,9 @@ class AssistSatelliteEntity(entity.Entity):
             self._is_announcing = False
             self._set_state(AssistSatelliteState.IDLE)
             self._ask_question_future = None
+            if announcement is None:
+                # No session consumed the prompt when the user did not respond
+                self._extra_system_prompt = None
 
     def _question_response_to_answer(
         self, response_text: str, answers: list[dict[str, Any]]
@@ -480,12 +532,14 @@ class AssistSatelliteEntity(entity.Entity):
         wake_word_audio_ms: int | None = None,
         live: bool = False,
         live_greeting: bool = False,
+        live_start_message: str | None = None,
     ) -> None:
         """Triggers an Assist pipeline in Home Assistant from a satellite.
 
         A live run is one session: audio_stream and the response audio stay
         open until the conversation entity hangs up or the stream ends. With
-        live_greeting, the conversation entity speaks first.
+        live_greeting, the conversation entity speaks first. With
+        live_start_message, it says that message first.
 
         silence_seconds in audio_settings is always taken from the satellite's
         VAD sensitivity.
@@ -524,12 +578,13 @@ class AssistSatelliteEntity(entity.Entity):
             self._internal_on_pipeline_event(PipelineEvent(PipelineEventType.RUN_END))
             return
 
-        if (self._ask_question_future is not None) and (
-            start_stage == PipelineStage.STT
+        if (
+            (self._ask_question_future is not None)
+            and (start_stage == PipelineStage.STT)
+            # A live session gives the answer in its chat log
+            and not live
         ):
             end_stage = PipelineStage.STT
-            # Only the text of the answer is needed, not a session
-            live = False
 
         device_id = self.registry_entry.device_id if self.registry_entry else None
 
@@ -581,6 +636,7 @@ class AssistSatelliteEntity(entity.Entity):
                         conversation_extra_system_prompt=extra_system_prompt,
                         live=live,
                         live_greeting=live_greeting,
+                        live_start_message=live_start_message,
                     ),
                     f"{self.entity_id}_pipeline",
                 )
@@ -628,6 +684,22 @@ class AssistSatelliteEntity(entity.Entity):
                 self._ask_question_future.set_result(
                     event.data.get("stt_output", {}).get("text")
                 )
+        elif event.type is PipelineEventType.CHAT_LOG_DELTA:
+            # Intercepting text for ask question in a live session
+            if (
+                (self._ask_question_future is not None)
+                and (not self._ask_question_future.done())
+                and event.data
+            ):
+                delta = event.data["delta"]
+                if delta.get("role") == "assistant":
+                    self._live_question_asked = True
+                elif (
+                    delta.get("role") == "user"
+                    and self._live_question_asked
+                    and (text := delta.get("content"))
+                ):
+                    self._ask_question_future.set_result(text)
         elif event.type is PipelineEventType.INTENT_START:
             self._set_state(AssistSatelliteState.PROCESSING)
         elif event.type is PipelineEventType.INTENT_PROGRESS:

@@ -296,6 +296,7 @@ class _LiveSessionProcessor:
             audio_output=self._output,
             llm_api=LiveSessionAPI(self.host.hass, self._async_hang_up),
             greet=self.host.live_greeting,
+            start_message=self.host.live_start_message,
             extra_system_prompt=request.conversation_extra_system_prompt,
             async_turn_start=self._async_turn_start,
             async_turn_end=self._async_turn_end,

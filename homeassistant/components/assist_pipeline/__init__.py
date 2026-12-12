@@ -131,12 +131,14 @@ async def async_pipeline_from_audio_stream(
     conversation_extra_system_prompt: str | None = None,
     live: bool = False,
     live_greeting: bool = False,
+    live_start_message: str | None = None,
 ) -> None:
     """Create an audio pipeline from an audio stream.
 
     A live run is one session with the conversation entity of the pipeline: the
     audio of the user and of the entity stay open until the session ends. With
-    live_greeting, the entity speaks first.
+    live_greeting, the entity speaks first. With live_start_message, it says that
+    message first.
 
     Raises PipelineNotFound if no pipeline is found.
     """
@@ -165,6 +167,7 @@ async def async_pipeline_from_audio_stream(
                 audio_settings=audio_settings or AudioSettings(),
                 live=live,
                 live_greeting=live_greeting,
+                live_start_message=live_start_message,
             ),
         )
         await pipeline_input.execute(validate=True)

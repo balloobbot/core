@@ -110,6 +110,7 @@ class VoipAssistSatellite(VoIPEntity, AssistSatelliteEntity, RtpDatagramProtocol
     _attr_supported_features = (
         AssistSatelliteEntityFeature.ANNOUNCE
         | AssistSatelliteEntityFeature.START_CONVERSATION
+        | AssistSatelliteEntityFeature.START_LIVE_SESSION
     )
 
     def __init__(
@@ -148,7 +149,8 @@ class VoipAssistSatellite(VoIPEntity, AssistSatelliteEntity, RtpDatagramProtocol
         self._run_pipeline_after_announce: bool = False
         self.call_info: CallInfo | None = None
         self._live_audio_task: asyncio.Task | None = None
-        self._live_greeting: bool = False
+        self._outgoing_live_session: bool = False
+        self._live_start_message: str | None = None
         self._live_end_reason: str | None = None
 
     @property
@@ -253,8 +255,19 @@ class VoipAssistSatellite(VoIPEntity, AssistSatelliteEntity, RtpDatagramProtocol
                 translation_key="non_tts_announcement",
             )
 
-        self._call_end_future = asyncio.Future()
         self._run_pipeline_after_announce = run_pipeline_after
+        await self._async_call_device(announcement)
+
+    async def _async_call_device(
+        self,
+        announcement: AssistSatelliteAnnouncement | None,
+        live_start_message: str | None = None,
+    ) -> None:
+        """Call the device and wait until the call ends.
+
+        Without an announcement, the call is a live session.
+        """
+        self._call_end_future = asyncio.Future()
 
         if self._rtp_port is None:
             # Choose random port for RTP
@@ -285,6 +298,8 @@ class VoipAssistSatellite(VoIPEntity, AssistSatelliteEntity, RtpDatagramProtocol
         self._last_chunk_time = None
         self._announcment_start_time = time.monotonic()
         self._announcement = announcement
+        self._outgoing_live_session = announcement is None
+        self._live_start_message = live_start_message
 
         # Make the call
         sip_protocol = self.config_entry.runtime_data.domain_data.protocol
@@ -372,6 +387,11 @@ class VoipAssistSatellite(VoIPEntity, AssistSatelliteEntity, RtpDatagramProtocol
         """Start a conversation from the satellite."""
         await self._do_announce(start_announcement, run_pipeline_after=True)
 
+    @override
+    async def async_start_live_session(self, start_message: str | None) -> None:
+        """Call the device and hold a live session."""
+        await self._async_call_device(None, start_message)
+
     # -------------------------------------------------------------------------
     # VoIP
     # -------------------------------------------------------------------------
@@ -387,6 +407,8 @@ class VoipAssistSatellite(VoIPEntity, AssistSatelliteEntity, RtpDatagramProtocol
             self._check_hangup_task = None
         self.voip_device.set_is_active(False)
         self._announcement = None
+        self._outgoing_live_session = False
+        self._live_start_message = None
         if self._run_pipeline_task is not None:
             _LOGGER.debug("Cancelling running pipeline")
             self._run_pipeline_task.cancel()
@@ -405,12 +427,10 @@ class VoipAssistSatellite(VoIPEntity, AssistSatelliteEntity, RtpDatagramProtocol
         """Server is ready."""
         super().connection_made(transport)
         self.voip_device.set_is_active(True)
-        # If announcement isn't set, assume it was an incoming call and
-        # initialize the chunk time for checking if the caller hung up
-        if self._announcement is None:
+        # If Home Assistant did not place the call, it is an incoming call.
+        # Initialize the chunk time for checking if the caller hung up
+        if self._announcement is None and not self._outgoing_live_session:
             self._last_chunk_time = time.monotonic()
-        # In a call that Home Assistant places, the announcement speaks first
-        self._live_greeting = self._announcement is None
         # Check if caller hung up
         self._check_hangup_task = self.config_entry.async_create_background_task(
             self.hass,
@@ -461,18 +481,21 @@ class VoipAssistSatellite(VoIPEntity, AssistSatelliteEntity, RtpDatagramProtocol
         """
         _LOGGER.debug("Starting live session")
         self._live_end_reason = None
+        # Only the first session of a call that Home Assistant places has one
+        start_message, self._live_start_message = self._live_start_message, None
 
         async def audio_stream():
             while chunk := await self._audio_queue.get():
                 yield chunk
 
         try:
-            # The greeting of the conversation entity replaces the listening tone
+            # The conversation entity speaks first, in place of the listening tone
             await self.async_accept_pipeline_from_satellite(
                 audio_stream=audio_stream(),
                 context=Context(user_id=self.config_entry.data["user"]),
                 live=True,
-                live_greeting=self._live_greeting,
+                live_greeting=start_message is None,
+                live_start_message=start_message,
             )
 
             if self._pipeline_had_error:

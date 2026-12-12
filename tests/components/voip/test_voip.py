@@ -1379,3 +1379,105 @@ async def test_start_conversation_user_doesnt_pick_up(
 
         with pytest.raises(TimeoutError):
             await satellite.async_start_conversation(announcement)
+
+
+@pytest.mark.usefixtures("socket_enabled")
+@pytest.mark.parametrize(
+    ("start_message", "greeting"), [("Is the door open?", False), (None, True)]
+)
+async def test_start_live_session(
+    hass: HomeAssistant,
+    config_entry: MockConfigEntry,
+    satellite: VoipAssistSatellite,
+    start_message: str | None,
+    greeting: bool,
+) -> None:
+    """Test a live session in a call that Home Assistant places."""
+    assert (
+        satellite.supported_features
+        & assist_satellite.AssistSatelliteEntityFeature.START_LIVE_SESSION
+    )
+
+    # Protocol has already been mocked, but "outgoing_call" is not async
+    mock_protocol: AsyncMock = config_entry.runtime_data.domain_data.protocol
+    mock_protocol.outgoing_call = Mock()
+    runs: list[dict[str, Any]] = []
+
+    async def async_pipeline_from_audio_stream(*args: Any, **kwargs: Any) -> None:
+        runs.append(kwargs)
+        # The conversation entity hangs up
+        kwargs["event_callback"](
+            assist_pipeline.PipelineEvent(
+                type=assist_pipeline.PipelineEventType.RUN_END,
+                data={"reason": "hang_up"},
+            )
+        )
+
+    with (
+        patch(
+            "homeassistant.components.voip.assist_satellite.async_pipeline_supports_live",
+            return_value=True,
+        ),
+        patch(
+            "homeassistant.components.assist_satellite.entity.async_pipeline_from_audio_stream",
+            new=async_pipeline_from_audio_stream,
+        ),
+    ):
+        satellite.connection_made(Mock())
+        call_task = hass.async_create_background_task(
+            satellite.async_start_live_session(start_message), "voip_live_session"
+        )
+        await asyncio.sleep(0)
+        mock_protocol.outgoing_call.assert_called_once()
+        # The session starts when the user picks up
+        assert not runs
+
+        satellite.on_chunk(bytes(_ONE_SECOND))
+        async with asyncio.timeout(2):
+            # The call ends when the conversation entity hangs up
+            await call_task
+
+    assert len(runs) == 1
+    assert runs[0]["live"] is True
+    assert runs[0]["live_start_message"] == start_message
+    assert runs[0]["live_greeting"] is greeting
+
+
+async def test_live_session_incoming_call(
+    hass: HomeAssistant,
+    satellite: VoipAssistSatellite,
+) -> None:
+    """Test that the conversation entity greets the caller in a live session."""
+    runs: list[dict[str, Any]] = []
+    run_done = asyncio.Event()
+
+    async def async_pipeline_from_audio_stream(*args: Any, **kwargs: Any) -> None:
+        runs.append(kwargs)
+        kwargs["event_callback"](
+            assist_pipeline.PipelineEvent(
+                type=assist_pipeline.PipelineEventType.RUN_END,
+                data={"reason": "hang_up"},
+            )
+        )
+        run_done.set()
+
+    with (
+        patch(
+            "homeassistant.components.voip.assist_satellite.async_pipeline_supports_live",
+            return_value=True,
+        ),
+        patch(
+            "homeassistant.components.assist_satellite.entity.async_pipeline_from_audio_stream",
+            new=async_pipeline_from_audio_stream,
+        ),
+    ):
+        satellite.connection_made(Mock())
+        satellite.on_chunk(bytes(_ONE_SECOND))
+        async with asyncio.timeout(2):
+            await run_done.wait()
+        await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert len(runs) == 1
+    assert runs[0]["live"] is True
+    assert runs[0]["live_start_message"] is None
+    assert runs[0]["live_greeting"] is True

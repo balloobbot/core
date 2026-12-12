@@ -48,6 +48,10 @@ LIVE_OUTPUT_FORMAT = tts.PcmFormat(sample_rate=24000, sample_width=2, channels=1
 
 # Input that makes the model speak first in a live session
 LIVE_GREET_PROMPT = "The call has started. Greet the user in one short sentence."
+LIVE_START_MESSAGE_PROMPT = (
+    "The call has started. Say this message to the user, word for word, and "
+    "say nothing else:\n{message}"
+)
 
 # Google recommends chunks of 20 to 40 ms; the pipeline sends 10 ms
 MS_PER_AUDIO_CHUNK = 40
@@ -620,10 +624,15 @@ class _LiveSession:
         if history := _history_turns(self._chat_log.content[1:]):
             await connection.send_client_content(turns=history, turn_complete=False)
         self._session.audio_output.async_start(LIVE_OUTPUT_FORMAT)
-        if self._session.greet:
+        prompt = None
+        if start_message := self._session.start_message:
+            prompt = LIVE_START_MESSAGE_PROMPT.format(message=start_message)
+        elif self._session.greet:
+            prompt = LIVE_GREET_PROMPT
+        if prompt:
             # The model only speaks after input
             await connection.send_client_content(
-                turns=Content(role="user", parts=[Part(text=LIVE_GREET_PROMPT)]),
+                turns=Content(role="user", parts=[Part(text=prompt)]),
                 turn_complete=True,
             )
 
