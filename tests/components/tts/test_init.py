@@ -2826,10 +2826,8 @@ async def test_audio_stream(
     assert await async_setup_component(hass, DOMAIN, {})
 
     stream = tts.async_create_audio_stream(hass, options=_PCM_WAV_OPTIONS)
-    assert stream.engine is None
-    assert stream.language is None
+    assert isinstance(stream, tts.AudioStream)
     assert stream.extension == "wav"
-    assert stream.supports_streaming_input is False
     assert tts.async_get_stream(hass, stream.token) is stream
 
     with patch("asyncio.create_subprocess_exec") as mock_create_subprocess_exec:
@@ -2944,30 +2942,6 @@ async def test_audio_stream_unsupported_options(hass: HomeAssistant) -> None:
         )
 
 
-@pytest.mark.parametrize(
-    "set_message",
-    [
-        pytest.param(lambda stream: stream.async_set_message("beer"), id="message"),
-        pytest.param(
-            lambda stream: stream.async_set_message_stream(_message_stream()),
-            id="message_stream",
-        ),
-    ],
-)
-async def test_audio_stream_set_message(
-    hass: HomeAssistant, set_message: Callable[[tts.ResultStream], None]
-) -> None:
-    """Test a stream of audio cannot generate speech from a message."""
-    assert await async_setup_component(hass, DOMAIN, {})
-
-    stream = tts.async_create_audio_stream(hass)
-
-    with pytest.raises(HomeAssistantError) as exc_info:
-        set_message(stream)
-
-    assert exc_info.value.translation_key == "no_engine"
-
-
 async def test_audio_stream_error(
     hass: HomeAssistant, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -2993,26 +2967,65 @@ async def test_audio_stream_error(
     assert not hass.data[tts.DATA_TTS_MANAGER].mem_cache
 
 
-async def test_set_audio_stream_on_engine_stream(
+async def test_audio_stream_first_source_is_used(
     hass: HomeAssistant, mock_tts_entity: MockTTSEntity
 ) -> None:
-    """Test audio can replace generated speech on a stream with a TTS engine."""
+    """Test an audio stream uses whatever sets its audio first."""
     await mock_config_entry_setup(hass, mock_tts_entity)
 
-    stream = tts.async_create_stream(
-        hass,
-        mock_tts_entity.entity_id,
-        options={TextToSpeechCommonOption.PREFERRED_FORMAT: "wav"},
+    stream = tts.async_create_audio_stream(
+        hass, options={TextToSpeechCommonOption.PREFERRED_FORMAT: "wav"}
     )
     pcm_format = tts.PcmFormat(sample_rate=22050, sample_width=2, channels=1)
     stream.async_set_audio_stream(pcm_format, _async_chunks(b"\x01\x02"))
 
-    # Whatever sets the result first is used
-    stream.async_set_message("beer")
+    result_stream = tts.async_create_stream(
+        hass,
+        mock_tts_entity.entity_id,
+        options={TextToSpeechCommonOption.PREFERRED_FORMAT: "wav"},
+    )
+    stream.async_set_result_stream(result_stream)
     stream.async_set_audio_stream(pcm_format, _async_chunks(b"\x03\x04"))
 
     result_data = b"".join([chunk async for chunk in stream.async_stream_result()])
     assert _read_wav(result_data) == (22050, 2, 1, b"\x01\x02")
+
+    # The audio can be streamed again
+    result_data = b"".join([chunk async for chunk in stream.async_stream_result()])
+    assert _read_wav(result_data) == (22050, 2, 1, b"\x01\x02")
+
+
+async def test_audio_stream_result_stream(
+    hass: HomeAssistant, mock_tts_entity: MockTTSEntity
+) -> None:
+    """Test an audio stream can serve the speech of a TTS engine."""
+    await mock_config_entry_setup(hass, mock_tts_entity)
+
+    stream = tts.async_create_audio_stream(hass)
+    result_stream = tts.async_create_stream(hass, mock_tts_entity.entity_id)
+    result_stream.async_set_message("beer")
+    stream.async_set_result_stream(result_stream)
+
+    assert b"".join([chunk async for chunk in stream.async_stream_result()]) == (
+        b"".join([chunk async for chunk in result_stream.async_stream_result()])
+    )
+
+
+async def test_audio_stream_media_path(
+    hass: HomeAssistant, mock_tts_entity: MockTTSEntity
+) -> None:
+    """Test an audio stream has the media path of its TTS result."""
+    await mock_config_entry_setup(hass, mock_tts_entity)
+
+    stream = tts.async_create_audio_stream(hass)
+    assert stream.async_get_media_path() is None
+
+    result_stream = tts.async_create_stream(hass, mock_tts_entity.entity_id)
+    with tempfile.NamedTemporaryFile(suffix=".mp3") as media_file:
+        result_stream.async_override_result(media_file.name)
+        stream.async_set_result_stream(result_stream)
+
+        assert stream.async_get_media_path() == Path(media_file.name)
 
 
 async def test_tts_cache() -> None:
