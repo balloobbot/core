@@ -18,6 +18,7 @@ class PipelineController(Protocol):
 
     wake_word_verification: str | None
     end_reason: str | None
+    live_greeting: bool
 
     @property
     def hass(self) -> HomeAssistant:

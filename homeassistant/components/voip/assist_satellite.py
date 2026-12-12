@@ -16,14 +16,13 @@ import wave
 from voip_utils import SIP_PORT, CallInfo, RtpDatagramProtocol
 from voip_utils.sip import SipEndpoint, get_sip_endpoint
 
-from homeassistant.components import conversation, intent, tts
+from homeassistant.components import intent, tts
 from homeassistant.components.assist_pipeline import (
     LiveAudioStream,
     PipelineEvent,
     PipelineEventType,
-    PipelineNotFound,
     async_get_live_audio_stream,
-    async_get_pipeline,
+    async_pipeline_supports_live,
 )
 from homeassistant.components.assist_satellite import (
     AssistSatelliteAnnouncement,
@@ -149,6 +148,7 @@ class VoipAssistSatellite(VoIPEntity, AssistSatelliteEntity, RtpDatagramProtocol
         self._run_pipeline_after_announce: bool = False
         self.call_info: CallInfo | None = None
         self._live_audio_task: asyncio.Task | None = None
+        self._live_greeting: bool = False
         self._live_end_reason: str | None = None
 
     @property
@@ -409,6 +409,8 @@ class VoipAssistSatellite(VoIPEntity, AssistSatelliteEntity, RtpDatagramProtocol
         # initialize the chunk time for checking if the caller hung up
         if self._announcement is None:
             self._last_chunk_time = time.monotonic()
+        # In a call that Home Assistant places, the announcement speaks first
+        self._live_greeting = self._announcement is None
         # Check if caller hung up
         self._check_hangup_task = self.config_entry.async_create_background_task(
             self.hass,
@@ -444,22 +446,9 @@ class VoipAssistSatellite(VoIPEntity, AssistSatelliteEntity, RtpDatagramProtocol
                 "voip_play_announcement",
             )
 
-    def _pipeline_is_live(self) -> bool:
-        """Return whether the pipeline holds the call as one live session."""
-        try:
-            pipeline = async_get_pipeline(self.hass, self._resolve_pipeline())
-        except PipelineNotFound:
-            return False
-        if pipeline.stt_engine is not None or pipeline.tts_engine is not None:
-            return False
-        agent_info = conversation.async_get_agent_info(
-            self.hass, pipeline.conversation_engine
-        )
-        return agent_info is not None and agent_info.supports_live
-
     async def _run_pipeline(self) -> None:
         """Run a pipeline for the call."""
-        if self._pipeline_is_live():
+        if async_pipeline_supports_live(self.hass, self._resolve_pipeline()):
             await self._run_live_session()
         else:
             await self._run_command_pipeline()
@@ -477,13 +466,13 @@ class VoipAssistSatellite(VoIPEntity, AssistSatelliteEntity, RtpDatagramProtocol
             while chunk := await self._audio_queue.get():
                 yield chunk
 
-        await self._play_tone(Tones.LISTENING, silence_before=0.2)
-
         try:
+            # The greeting of the conversation entity replaces the listening tone
             await self.async_accept_pipeline_from_satellite(
                 audio_stream=audio_stream(),
                 context=Context(user_id=self.config_entry.data["user"]),
                 live=True,
+                live_greeting=self._live_greeting,
             )
 
             if self._pipeline_had_error:

@@ -38,6 +38,7 @@ from .pipeline import (
     async_create_default_pipeline,
     async_get_pipeline,
     async_get_pipelines,
+    async_pipeline_supports_live,
     async_setup_pipeline_store,
     async_update_pipeline,
 )
@@ -77,6 +78,7 @@ __all__ = (
     "async_get_pipelines",
     "async_get_selected_pipeline_id",
     "async_pipeline_from_audio_stream",
+    "async_pipeline_supports_live",
     "async_setup_pipeline_store",
     "async_update_pipeline",
     "indexed_select_key",
@@ -128,11 +130,13 @@ async def async_pipeline_from_audio_stream(
     end_stage: PipelineStage = PipelineStage.TTS,
     conversation_extra_system_prompt: str | None = None,
     live: bool = False,
+    live_greeting: bool = False,
 ) -> None:
     """Create an audio pipeline from an audio stream.
 
     A live run is one session with the conversation entity of the pipeline: the
-    audio of the user and of the entity stay open until the session ends.
+    audio of the user and of the entity stay open until the session ends. With
+    live_greeting, the entity speaks first.
 
     Raises PipelineNotFound if no pipeline is found.
     """
@@ -160,6 +164,7 @@ async def async_pipeline_from_audio_stream(
                 wake_word_settings=wake_word_settings,
                 audio_settings=audio_settings or AudioSettings(),
                 live=live,
+                live_greeting=live_greeting,
             ),
         )
         await pipeline_input.execute(validate=True)

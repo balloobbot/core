@@ -22,6 +22,7 @@ from .conversation_helpers import convert_intent_errors, intent_input_language
 from .error import PipelineRunValidationError
 from .live_audio import LiveAudioStream
 from .models import PipelineEvent, PipelineEventType, PipelineStage
+from .pipeline import async_pipeline_supports_live
 from .response_audio import tts_options
 
 if TYPE_CHECKING:
@@ -244,15 +245,13 @@ class _LiveSessionProcessor:
             raise PipelineRunValidationError(
                 "a live session starts with speech-to-text and ends with text-to-speech"
             )
-        agent_info = conversation.async_get_agent_info(
-            self.host.hass,
-            self.host.pipeline.conversation_engine or conversation.HOME_ASSISTANT_AGENT,
-        )
-        if agent_info is None or not agent_info.supports_live:
+        pipeline_id = self.host.pipeline.id
+        if not async_pipeline_supports_live(self.host.hass, pipeline_id):
             raise PipelineRunValidationError(
                 "the pipeline does not support live sessions"
             )
-        self._agent_id = agent_info.id
+        # The ID of the pipeline of a conversation entity is the entity ID
+        self._agent_id = pipeline_id
         validate_audio_input(request)
 
         self.response_audio = LiveAudioStream(
@@ -296,6 +295,7 @@ class _LiveSessionProcessor:
             audio_input=self._async_input_audio(audio_stream),
             audio_output=self._output,
             llm_api=LiveSessionAPI(self.host.hass, self._async_hang_up),
+            greet=self.host.live_greeting,
             extra_system_prompt=request.conversation_extra_system_prompt,
             async_turn_start=self._async_turn_start,
             async_turn_end=self._async_turn_end,

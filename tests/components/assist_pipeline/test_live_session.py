@@ -43,6 +43,7 @@ async def _async_run_live(
     hass: HomeAssistant,
     audio: AsyncGenerator[bytes],
     events: list[assist_pipeline.PipelineEvent],
+    live_greeting: bool = False,
 ) -> bytes:
     """Hold a live session and return the audio that a satellite hears."""
     heard = bytearray()
@@ -71,6 +72,7 @@ async def _async_run_live(
         pipeline_id=AUDIO_AGENT_ID,
         tts_audio_output="wav",
         live=True,
+        live_greeting=live_greeting,
     )
     if listener is not None:
         async with asyncio.timeout(5):
@@ -263,3 +265,56 @@ async def test_live_session_not_supported(hass: HomeAssistant) -> None:
         "code": "validation-error",
         "message": "the pipeline does not support live sessions",
     }
+
+
+@pytest.mark.parametrize("live_greeting", [False, True])
+async def test_live_session_greeting(
+    hass: HomeAssistant, live_agent: MockAudioConversationEntity, live_greeting: bool
+) -> None:
+    """Test that the conversation entity is told to speak first."""
+    greet: list[bool] = []
+
+    async def audio() -> AsyncGenerator[bytes]:
+        yield make_10ms_chunk(b"part1")
+
+    async def handler(
+        session: conversation.LiveSession, chat_log: conversation.ChatLog
+    ) -> None:
+        greet.append(session.greet)
+        async for _chunk in session.audio_input:
+            pass
+
+    live_agent.live_session_handler = handler
+    await _async_run_live(hass, audio(), [], live_greeting=live_greeting)
+
+    assert greet == [live_greeting]
+
+
+@pytest.mark.usefixtures("init_audio_agent")
+async def test_pipeline_supports_live(
+    hass: HomeAssistant, mock_audio_agent: MockAudioConversationEntity
+) -> None:
+    """Test that only the pipeline of a live conversation entity supports live."""
+    stored_pipeline = assist_pipeline.async_get_pipeline(hass)
+
+    assert not assist_pipeline.async_pipeline_supports_live(hass, AUDIO_AGENT_ID)
+
+    mock_audio_agent._attr_supported_features |= (
+        conversation.ConversationEntityFeature.LIVE
+    )
+    assert assist_pipeline.async_pipeline_supports_live(hass, AUDIO_AGENT_ID)
+
+    # A stored pipeline does not, also when it uses the same entity
+    await assist_pipeline.async_update_pipeline(
+        hass,
+        stored_pipeline,
+        conversation_engine=AUDIO_AGENT_ID,
+        stt_engine=None,
+        tts_engine=None,
+    )
+    assert not assist_pipeline.async_pipeline_supports_live(hass, stored_pipeline.id)
+    # The preferred pipeline is the stored pipeline
+    assert not assist_pipeline.async_pipeline_supports_live(hass, None)
+    assert not assist_pipeline.async_pipeline_supports_live(
+        hass, "conversation.not_there"
+    )

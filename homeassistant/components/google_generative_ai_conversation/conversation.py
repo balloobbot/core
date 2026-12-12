@@ -46,6 +46,9 @@ from .entity import (
 # The Live API speaks 24 kHz 16-bit mono PCM
 LIVE_OUTPUT_FORMAT = tts.PcmFormat(sample_rate=24000, sample_width=2, channels=1)
 
+# Input that makes the model speak first in a live session
+LIVE_GREET_PROMPT = "The call has started. Greet the user in one short sentence."
+
 # Google recommends chunks of 20 to 40 ms; the pipeline sends 10 ms
 MS_PER_AUDIO_CHUNK = 40
 
@@ -617,6 +620,12 @@ class _LiveSession:
         if history := _history_turns(self._chat_log.content[1:]):
             await connection.send_client_content(turns=history, turn_complete=False)
         self._session.audio_output.async_start(LIVE_OUTPUT_FORMAT)
+        if self._session.greet:
+            # The model only speaks after input
+            await connection.send_client_content(
+                turns=Content(role="user", parts=[Part(text=LIVE_GREET_PROMPT)]),
+                turn_complete=True,
+            )
 
         sender = self._hass.async_create_task(
             self._async_send_audio(connection), "google_generative_ai_live_audio"

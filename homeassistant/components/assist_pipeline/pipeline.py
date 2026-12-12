@@ -267,6 +267,23 @@ def async_get_conversation_entity_pipelines(hass: HomeAssistant) -> list[Pipelin
     return pipelines
 
 
+@callback
+def async_pipeline_supports_live(hass: HomeAssistant, pipeline_id: str | None) -> bool:
+    """Return whether a run of the pipeline can be a live session.
+
+    Only the pipeline of a conversation entity can. None is the preferred
+    pipeline.
+    """
+    if pipeline_id is None:
+        pipeline_id = hass.data[
+            KEY_ASSIST_PIPELINE
+        ].pipeline_store.async_get_preferred_item()
+    if not pipeline_id.startswith("conversation."):
+        return False
+    agent_info = conversation.async_get_agent_info(hass, pipeline_id)
+    return agent_info is not None and agent_info.supports_live
+
+
 class _PipelineUpdates(TypedDict, total=False):
     """Fields of a pipeline that async_update_pipeline can change."""
 
