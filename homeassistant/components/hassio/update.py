@@ -1,10 +1,9 @@
 """Update platform for Supervisor."""
 
-import logging
 import re
 from typing import Any, override
 
-from aiohasupervisor import SupervisorConnectionError, SupervisorError
+from aiohasupervisor import SupervisorError
 from aiohasupervisor.models import Job
 from awesomeversion import AwesomeVersion, AwesomeVersionStrategy
 
@@ -34,7 +33,7 @@ from .const import (
     JOBS_COORDINATOR,
     MAIN_COORDINATOR,
 )
-from .coordinator import AddonData, HassioMainDataUpdateCoordinator, JobSubscription
+from .coordinator import AddonData, JobSubscription
 from .entity import (
     HassioAddonEntity,
     HassioCoreEntity,
@@ -42,8 +41,6 @@ from .entity import (
     HassioSupervisorEntity,
 )
 from .update_helper import update_addon, update_core, update_os
-
-_LOGGER = logging.getLogger(__name__)
 
 ENTITY_DESCRIPTION = UpdateEntityDescription(
     translation_key="update",
@@ -63,18 +60,14 @@ async def async_setup_entry(
     """Set up Supervisor update based on a config entry."""
     coordinator = hass.data[MAIN_COORDINATOR]
 
-    supervisor_update = SupervisorSupervisorUpdateEntity(
-        coordinator=coordinator,
-        entity_description=ENTITY_DESCRIPTION,
-    )
-    # The Supervisor entity comes first: it must handle a coordinator update
-    # before the Core entity checks if the Supervisor update finished.
     entities: list[UpdateEntity] = [
-        supervisor_update,
+        SupervisorSupervisorUpdateEntity(
+            coordinator=coordinator,
+            entity_description=ENTITY_DESCRIPTION,
+        ),
         SupervisorCoreUpdateEntity(
             coordinator=coordinator,
             entity_description=ENTITY_DESCRIPTION,
-            supervisor_update=supervisor_update,
         ),
     ]
 
@@ -431,13 +424,7 @@ class SupervisorSupervisorUpdateEntity(HassioSupervisorEntity, UpdateEntity):
 
 
 class SupervisorCoreUpdateEntity(HassioCoreEntity, UpdateEntity):
-    """Update entity to handle updates for Home Assistant Core.
-
-    Supervisor rejects a Core update while it updates itself, and it cannot
-    be reached while it restarts. An install requested in that time is kept in
-    ``_queued_install`` and starts when the coordinator has fresh data from the
-    restarted Supervisor. The queue is in memory only.
-    """
+    """Update entity to handle updates for Home Assistant Core."""
 
     _attr_supported_features = (
         UpdateEntityFeature.INSTALL
@@ -447,34 +434,6 @@ class SupervisorCoreUpdateEntity(HassioCoreEntity, UpdateEntity):
     )
     _attr_title = "Home Assistant Core"
     _unsub_skipped_version: CALLBACK_TYPE | None = None
-    # The version and backup arguments of the install that waits for Supervisor
-    _queued_install: tuple[str | None, bool] | None = None
-
-    def __init__(
-        self,
-        coordinator: HassioMainDataUpdateCoordinator,
-        entity_description: UpdateEntityDescription,
-        supervisor_update: SupervisorSupervisorUpdateEntity,
-    ) -> None:
-        """Initialize the entity."""
-        super().__init__(coordinator, entity_description)
-        self._supervisor_update = supervisor_update
-
-    @property
-    def _supervisor_busy(self) -> bool:
-        """Return if Supervisor updates itself or cannot be reached."""
-        return (
-            self._supervisor_update.in_progress is True
-            or not self.coordinator.last_update_success
-        )
-
-    @property
-    @override
-    def in_progress(self) -> bool | None:
-        """Return if an install runs or waits for Supervisor."""
-        if self._queued_install is not None:
-            return True
-        return self._attr_in_progress
 
     @property
     @override
@@ -509,39 +468,9 @@ class SupervisorCoreUpdateEntity(HassioCoreEntity, UpdateEntity):
         self, version: str | None, backup: bool, **kwargs: Any
     ) -> None:
         """Install an update."""
-        if self._supervisor_busy:
-            self._queued_install = (version, backup)
-            self.async_write_ha_state()
-            return
         self._attr_in_progress = True
         self.async_write_ha_state()
-        try:
-            await update_core(self.hass, version, backup)
-        except HomeAssistantError as err:
-            if not isinstance(err.__cause__, SupervisorConnectionError):
-                raise
-            # Supervisor restarts and the coordinator did not notice it yet.
-            # The update request comes after the backup, so that is done.
-            self._queued_install = (version, False)
-
-    async def _async_install_queued(self, version: str | None, backup: bool) -> None:
-        """Run the install that waited for Supervisor."""
-        try:
-            await self.async_install_with_progress(version, backup)
-        except HomeAssistantError as err:
-            _LOGGER.error("Queued update of Home Assistant Core failed: %s", err)
-
-    @callback
-    @override
-    def _handle_coordinator_update(self) -> None:
-        """Start the queued install once Supervisor is back."""
-        if self._queued_install is not None and not self._supervisor_busy:
-            version, backup = self._queued_install
-            self._queued_install = None
-            self.coordinator.config_entry.async_create_task(
-                self.hass, self._async_install_queued(version, backup)
-            )
-        super()._handle_coordinator_update()
+        await update_core(self.hass, version, backup)
 
     @callback
     def _update_job_changed(self, job: Job) -> None:
