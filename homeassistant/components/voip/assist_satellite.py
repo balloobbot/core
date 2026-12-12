@@ -570,7 +570,7 @@ class VoipAssistSatellite(VoIPEntity, AssistSatelliteEntity, RtpDatagramProtocol
 
     async def _send_tts(
         self,
-        tts_stream: tts.ResultStream,
+        tts_stream: tts.ResultStream | tts.Stream,
         wait_for_tone: bool = True,
     ) -> None:
         """Send TTS audio to caller via RTP."""

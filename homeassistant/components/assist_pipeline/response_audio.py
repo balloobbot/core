@@ -1,8 +1,11 @@
 """Response audio streams and text-to-speech for Assist pipelines."""
 
+import asyncio
+from collections.abc import AsyncGenerator
 import logging
 from pathlib import Path
-from typing import Any
+from time import monotonic
+from typing import Any, override
 
 from homeassistant.components import tts
 from homeassistant.components.tts import TextToSpeechCommonOption
@@ -16,6 +19,83 @@ from .error import TextToSpeechError
 from .models import PipelineEvent, PipelineEventType
 
 _LOGGER = logging.getLogger(__name__)
+
+
+class AudioStream(tts.Stream):
+    """Stream of response audio that does not come from a text-to-speech engine.
+
+    Satellites use it like a tts.ResultStream.
+    """
+
+    def __init__(self, hass: HomeAssistant, options: dict | None = None) -> None:
+        """Create the stream."""
+        super().__init__(hass, options)
+        self._source: asyncio.Future[tts.TTSCache | tts.ResultStream] = (
+            hass.loop.create_future()
+        )
+
+    @callback
+    def async_set_audio_stream(
+        self, pcm_format: tts.PcmFormat, audio_stream: AsyncGenerator[bytes]
+    ) -> None:
+        """Set the raw PCM audio. It is converted to the preferred format."""
+        if self._source.done():
+            return
+        self.async_mark_used()
+        cache = tts.TTSCache(
+            cache_key=self.token,
+            extension=self.extension,
+            data_gen=tts.async_convert_pcm_audio(
+                self.hass, pcm_format, audio_stream, self.options
+            ),
+        )
+        self._source.set_result(cache)
+        self.hass.async_create_background_task(
+            self._async_load_cache(cache), "assist_pipeline_load_audio_stream"
+        )
+
+    @callback
+    def async_set_result_stream(self, result_stream: tts.ResultStream) -> None:
+        """Use the speech of a text-to-speech result instead.
+
+        The result must have the preferred format of this stream.
+        """
+        if self._source.done():
+            return
+        self.async_mark_used()
+        self._source.set_result(result_stream)
+
+    async def _async_load_cache(self, cache: tts.TTSCache) -> None:
+        """Load the audio, so that it can be streamed more than once."""
+        try:
+            await cache.async_load_data()
+        except Exception as err:  # pylint: disable=broad-except  # noqa: BLE001
+            _LOGGER.error("Error getting audio from stream: %s", err)
+
+    @override
+    async def async_stream_result(self) -> AsyncGenerator[bytes]:
+        source = await self._source
+        if isinstance(source, tts.TTSCache):
+            stream = source.async_stream_data()
+        else:
+            stream = source.async_stream_result()
+
+        async for chunk in stream:
+            self.last_used = monotonic()
+            yield chunk
+
+    @callback
+    @override
+    def async_get_media_path(self) -> Path | None:
+        """Return the path to the audio on disk, if available.
+
+        Only the speech of a text-to-speech result can be on disk.
+        """
+        if self._source.done() and isinstance(
+            source := self._source.result(), tts.ResultStream
+        ):
+            return source.async_get_media_path()
+        return None
 
 
 @callback
@@ -91,7 +171,7 @@ def async_create_tts_stream(
 @callback
 def async_text_to_speech(
     host: PipelineController,
-    tts_stream: tts.ResultStream,
+    tts_stream: tts.ResultStream | AudioStream,
     tts_input: str,
     *,
     engine: str | None,
@@ -112,10 +192,11 @@ def async_text_to_speech(
         )
     )
 
-    if override_media_path:
-        tts_stream.async_override_result(override_media_path)
-    elif not streamed:
-        tts_stream.async_set_message(tts_input)
+    if isinstance(tts_stream, tts.ResultStream):
+        if override_media_path:
+            tts_stream.async_override_result(override_media_path)
+        elif not streamed:
+            tts_stream.async_set_message(tts_input)
 
     tts_output = {
         "media_id": tts_stream.media_source_id,

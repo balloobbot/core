@@ -30,6 +30,7 @@ from .error import (
 )
 from .models import PipelineEvent, PipelineEventType, PipelineStage
 from .response_audio import (
+    AudioStream,
     async_create_tts_stream,
     async_resolve_tts_engine_language_voice,
     async_text_to_speech,
@@ -102,7 +103,7 @@ class _AgentPipelineProcessor:
 
     def __init__(self, host: PipelineController) -> None:
         self.host = host
-        self.response_audio: tts.ResultStream | None = None
+        self.response_audio: AudioStream | None = None
         self.intent_agent: conversation.AgentInfo | None = None
         self._audio_input = AudioInput(host, find_command_end=False)
         self._conversation_data: PipelineConversationData | None = None
@@ -161,7 +162,7 @@ class _AgentPipelineProcessor:
                 raise PipelineRunValidationError(
                     "the pipeline does not support text-to-speech"
                 )
-            # Last, so an invalid run creates no ResultStream
+            # Last, so an invalid run creates no AudioStream
             self._create_response_audio()
 
         if follow_up:
@@ -171,19 +172,9 @@ class _AgentPipelineProcessor:
     @callback
     def _create_response_audio(self) -> None:
         """Create the stream of the response audio."""
-        # A reply without audio from the agent, such as an error, is spoken
-        # with the default engine, if there is one
-        if tts_settings := async_resolve_tts_engine_language_voice(
-            self.host.hass, self.host.language
-        ):
-            self.response_audio = async_create_tts_stream(self.host, *tts_settings)
-            return
-
         options = tts_options(self.host, None)
         try:
-            self.response_audio = tts.async_create_audio_stream(
-                self.host.hass, options=options
-            )
+            self.response_audio = AudioStream(self.host.hass, options)
         except HomeAssistantError as err:
             raise TextToSpeechError(
                 code="tts-not-supported",
@@ -524,8 +515,17 @@ class _AgentPipelineProcessor:
         if self._response_audio_set:
             # Like for speech-to-text, the agent is the engine of its own audio
             engine = self.intent_agent.id
-        elif (self.response_audio.engine is not None) and response_text.strip():
-            engine = self.response_audio.engine
+        elif response_text.strip() and (
+            tts_settings := async_resolve_tts_engine_language_voice(
+                self.host.hass, self.host.language
+            )
+        ):
+            # A reply without audio from the agent, such as an error, is spoken
+            # with the default engine, if there is one
+            engine = tts_settings[0]
+            tts_stream = async_create_tts_stream(self.host, *tts_settings)
+            tts_stream.async_set_message(response_text)
+            self.response_audio.async_set_result_stream(tts_stream)
         else:
             # Without an engine, only the agent could speak the response
             return
@@ -535,5 +535,5 @@ class _AgentPipelineProcessor:
             self.response_audio,
             response_text,
             engine=engine,
-            streamed=self._response_audio_set,
+            streamed=True,
         )

@@ -54,7 +54,7 @@ class _PipelineProcessor(Protocol):
     """Implementation boundary for processing a pipeline run."""
 
     @property
-    def response_audio(self) -> tts.ResultStream | None:
+    def response_audio(self) -> tts.ResultStream | tts.Stream | None:
         """Return the response audio stream."""
 
     @property

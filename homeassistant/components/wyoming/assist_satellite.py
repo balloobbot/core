@@ -812,7 +812,7 @@ class WyomingAssistSatellite(WyomingSatelliteEntity, AssistSatelliteEntity):
         await self._client.disconnect()
         self._client = None
 
-    async def _stream_tts(self, tts_result: tts.ResultStream) -> None:
+    async def _stream_tts(self, tts_result: tts.ResultStream | tts.Stream) -> None:
         """Stream TTS WAV audio to satellite in chunks."""
         client = self._client
         if client is None:
