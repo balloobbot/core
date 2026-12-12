@@ -1382,15 +1382,12 @@ async def test_start_conversation_user_doesnt_pick_up(
 
 
 @pytest.mark.usefixtures("socket_enabled")
-@pytest.mark.parametrize(
-    ("start_message", "greeting"), [("Is the door open?", False), (None, True)]
-)
+@pytest.mark.parametrize("start_message", ["Is the door open?", None])
 async def test_start_live_session(
     hass: HomeAssistant,
     config_entry: MockConfigEntry,
     satellite: VoipAssistSatellite,
     start_message: str | None,
-    greeting: bool,
 ) -> None:
     """Test a live session in a call that Home Assistant places."""
     assert (
@@ -1440,7 +1437,6 @@ async def test_start_live_session(
     assert len(runs) == 1
     assert runs[0]["live"] is True
     assert runs[0]["live_start_message"] == start_message
-    assert runs[0]["live_greeting"] is greeting
 
 
 async def test_live_session_incoming_call(
@@ -1479,5 +1475,4 @@ async def test_live_session_incoming_call(
 
     assert len(runs) == 1
     assert runs[0]["live"] is True
-    assert runs[0]["live_start_message"] is None
-    assert runs[0]["live_greeting"] is True
+    assert runs[0]["live_start_message"] == "Hello, how can I help?"

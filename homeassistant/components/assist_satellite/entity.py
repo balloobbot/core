@@ -372,8 +372,7 @@ class AssistSatelliteEntity(entity.Entity):
     async def async_start_live_session(self, start_message: str | None) -> None:
         """Start a live session from the satellite.
 
-        The conversation entity says start_message first. Without a message,
-        it greets the user.
+        The conversation entity says start_message first.
         """
         raise NotImplementedError
 
@@ -531,15 +530,13 @@ class AssistSatelliteEntity(entity.Entity):
         audio_settings: AudioSettings | None = None,
         wake_word_audio_ms: int | None = None,
         live: bool = False,
-        live_greeting: bool = False,
         live_start_message: str | None = None,
     ) -> None:
         """Triggers an Assist pipeline in Home Assistant from a satellite.
 
         A live run is one session: audio_stream and the response audio stay
         open until the conversation entity hangs up or the stream ends. With
-        live_greeting, the conversation entity speaks first. With
-        live_start_message, it says that message first.
+        live_start_message, the conversation entity says that message first.
 
         silence_seconds in audio_settings is always taken from the satellite's
         VAD sensitivity.
@@ -635,7 +632,6 @@ class AssistSatelliteEntity(entity.Entity):
                         end_stage=end_stage,
                         conversation_extra_system_prompt=extra_system_prompt,
                         live=live,
-                        live_greeting=live_greeting,
                         live_start_message=live_start_message,
                     ),
                     f"{self.entity_id}_pipeline",

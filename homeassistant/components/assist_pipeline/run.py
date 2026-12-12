@@ -93,8 +93,6 @@ class PipelineRun:
     audio_settings: AudioSettings = field(default_factory=AudioSettings)
     live: bool = False
     """The run is one live session, without stages."""
-    live_greeting: bool = False
-    """The conversation entity speaks first in the live session."""
     live_start_message: str | None = None
     """Message that the conversation entity says first in the live session."""
 

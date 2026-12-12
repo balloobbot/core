@@ -60,6 +60,8 @@ _ANNOUNCEMENT_AFTER_DELAY: Final = 1.0
 _ANNOUNCEMENT_RING_TIMEOUT: Final = 30
 # Seconds to wait for the last speech of a live session to play
 _LIVE_PLAYBACK_TIMEOUT: Final = 30
+# What the conversation entity says first to a caller in a live session
+_LIVE_GREETING: Final = "Hello, how can I help?"
 
 
 class Tones(IntFlag):
@@ -431,6 +433,7 @@ class VoipAssistSatellite(VoIPEntity, AssistSatelliteEntity, RtpDatagramProtocol
         # Initialize the chunk time for checking if the caller hung up
         if self._announcement is None and not self._outgoing_live_session:
             self._last_chunk_time = time.monotonic()
+            self._live_start_message = _LIVE_GREETING
         # Check if caller hung up
         self._check_hangup_task = self.config_entry.async_create_background_task(
             self.hass,
@@ -481,7 +484,7 @@ class VoipAssistSatellite(VoIPEntity, AssistSatelliteEntity, RtpDatagramProtocol
         """
         _LOGGER.debug("Starting live session")
         self._live_end_reason = None
-        # Only the first session of a call that Home Assistant places has one
+        # Only the first session of a call has one
         start_message, self._live_start_message = self._live_start_message, None
 
         async def audio_stream():
@@ -494,7 +497,6 @@ class VoipAssistSatellite(VoIPEntity, AssistSatelliteEntity, RtpDatagramProtocol
                 audio_stream=audio_stream(),
                 context=Context(user_id=self.config_entry.data["user"]),
                 live=True,
-                live_greeting=start_message is None,
                 live_start_message=start_message,
             )
 
