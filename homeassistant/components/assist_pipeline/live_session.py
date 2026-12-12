@@ -22,6 +22,7 @@ from .conversation_helpers import convert_intent_errors, intent_input_language
 from .error import PipelineRunValidationError
 from .live_audio import LiveAudioStream
 from .models import PipelineEvent, PipelineEventType, PipelineStage
+from .response_audio import tts_options
 
 if TYPE_CHECKING:
     from .run import PipelineInput
@@ -254,7 +255,9 @@ class _LiveSessionProcessor:
         self._agent_id = agent_info.id
         validate_audio_input(request)
 
-        self.response_audio = LiveAudioStream(self.host.hass)
+        self.response_audio = LiveAudioStream(
+            self.host.hass, tts_options(self.host, None)
+        )
 
     async def async_execute(self, request: PipelineInput) -> None:
         """Hold the session."""

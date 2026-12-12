@@ -525,17 +525,23 @@ class VoipAssistSatellite(VoIPEntity, AssistSatelliteEntity, RtpDatagramProtocol
 
     async def _send_live_audio(self, stream: LiveAudioStream) -> None:
         """Send the speech of a live session to the caller as it arrives."""
+        buffer = bytearray()
+        header_done = False
         try:
-            audio = stream.async_stream_result()
-            if (header := await anext(audio, None)) is None:
-                return
-            with wave.open(io.BytesIO(header), "rb") as wav_file:
-                rate = wav_file.getframerate()
-                width = wav_file.getsampwidth()
-                channels = wav_file.getnchannels()
-            async for chunk in audio:
-                # The RTP sender takes this audio every 20 ms
-                self.queue_audio(chunk, rate, width, channels)
+            async for chunk in stream.async_stream_result():
+                buffer += chunk
+                if not header_done:
+                    # Skip the WAV header, up to the samples
+                    if (data_at := buffer.find(b"data")) == -1 or len(
+                        buffer
+                    ) < data_at + 8:
+                        continue
+                    header_done = True
+                    del buffer[: data_at + 8]
+                # The RTP sender takes whole samples
+                if size := len(buffer) - len(buffer) % (WIDTH * CHANNELS):
+                    self.queue_audio(bytes(buffer[:size]), RATE, WIDTH, CHANNELS)
+                    del buffer[:size]
         except Exception:
             _LOGGER.exception("Error sending the audio of the live session")
 
