@@ -10,7 +10,6 @@ import probatio
 
 from homeassistant.components import conversation, tts
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import chat_session, llm
 from homeassistant.util.ulid import ulid_now
 
@@ -20,9 +19,9 @@ from .audio_input import AudioInput, validate_audio_input
 from .const import DOMAIN, SAMPLE_CHANNELS, SAMPLE_RATE, SAMPLE_WIDTH
 from .controller import PipelineController
 from .conversation_helpers import convert_intent_errors, intent_input_language
-from .error import PipelineRunValidationError, TextToSpeechError
+from .error import PipelineRunValidationError
+from .live_audio import LiveAudioStream
 from .models import PipelineEvent, PipelineEventType, PipelineStage
-from .response_audio import tts_options
 
 if TYPE_CHECKING:
     from .run import PipelineInput
@@ -113,12 +112,13 @@ class _PacedAudioOutput:
     dropped when the user interrupts.
     """
 
-    def __init__(self, response_audio: tts.AudioStream) -> None:
+    def __init__(self, response_audio: LiveAudioStream) -> None:
         """Initialize the output."""
         self._response_audio = response_audio
         self._queue = bytearray()
         self._bytes_per_second = 0
         self._bytes_per_chunk = 0
+        self._chunk_seconds = 0.0
         self._max_queued = 0
         self._started = False
         self._finished = False
@@ -131,11 +131,14 @@ class _PacedAudioOutput:
         if self._started:
             raise RuntimeError("The audio output of this session already started")
         self._started = True
-        bytes_per_second = (
-            pcm_format.sample_rate * pcm_format.sample_width * pcm_format.channels
-        )
+        bytes_per_frame = pcm_format.sample_width * pcm_format.channels
+        bytes_per_second = pcm_format.sample_rate * bytes_per_frame
         self._bytes_per_second = bytes_per_second
-        self._bytes_per_chunk = bytes_per_second * _OUTPUT_CHUNK_MS // 1000
+        # Whole samples in each chunk
+        self._bytes_per_chunk = (
+            pcm_format.sample_rate * _OUTPUT_CHUNK_MS // 1000
+        ) * bytes_per_frame
+        self._chunk_seconds = self._bytes_per_chunk / bytes_per_second
         self._max_queued = bytes_per_second * _OUTPUT_MAX_QUEUED_SECONDS
         self._response_audio.async_set_audio_stream(pcm_format, self._async_stream())
 
@@ -168,9 +171,6 @@ class _PacedAudioOutput:
     def async_finish(self) -> None:
         """End the stream."""
         self._finished = True
-        if not self._started:
-            # Nothing was said. End the stream for a consumer that waits.
-            self._response_audio.delete()
 
     async def _async_stream(self) -> AsyncGenerator[bytes]:
         """Yield the speech at real time, and silence between speech."""
@@ -190,7 +190,7 @@ class _PacedAudioOutput:
                 self._empty.set()
             yield chunk
 
-            next_chunk_at += _OUTPUT_CHUNK_MS / 1000
+            next_chunk_at += self._chunk_seconds
             delay = next_chunk_at - loop.time()
             if delay > 0:
                 await asyncio.sleep(delay)
@@ -210,7 +210,7 @@ class _LiveSessionProcessor:
     def __init__(self, host: PipelineController) -> None:
         """Initialize the processor."""
         self.host = host
-        self.response_audio: tts.AudioStream | None = None
+        self.response_audio: LiveAudioStream | None = None
         self._agent_id: str | None = None
         self._audio_input = AudioInput(host, find_command_end=False)
         self._output: _PacedAudioOutput | None = None
@@ -254,24 +254,14 @@ class _LiveSessionProcessor:
         self._agent_id = agent_info.id
         validate_audio_input(request)
 
-        options = tts_options(self.host, None)
-        try:
-            self.response_audio = tts.async_create_audio_stream(
-                self.host.hass, options=options, live=True
-            )
-        except HomeAssistantError as err:
-            raise TextToSpeechError(
-                code="tts-not-supported",
-                message=f"Response audio does not support options {options}: {err}",
-            ) from err
+        self.response_audio = LiveAudioStream(self.host.hass)
 
     async def async_execute(self, request: PipelineInput) -> None:
         """Hold the session."""
         try:
             await self._async_hold_session(request)
         finally:
-            if self._output is not None:
-                self._output.async_finish()
+            self.cleanup()
             await self._audio_input.async_close_run()
 
     async def _async_hold_session(self, request: PipelineInput) -> None:

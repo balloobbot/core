@@ -24,6 +24,7 @@ from .const import (
     SATELLITE_ABORT,
 )
 from .error import PipelineNotFound
+from .live_audio import LiveAudioStream, LiveAudioView, async_get_live_audio_stream
 from .models import (
     AudioSettings,
     Pipeline,
@@ -61,6 +62,7 @@ __all__ = (
     "SATELLITE_ABORT",
     "AssistPipelineSelect",
     "AudioSettings",
+    "LiveAudioStream",
     "Pipeline",
     "PipelineEvent",
     "PipelineEventType",
@@ -70,6 +72,7 @@ __all__ = (
     "VadSensitivitySelect",
     "WakeWordSettings",
     "async_create_default_pipeline",
+    "async_get_live_audio_stream",
     "async_get_pipeline",
     "async_get_pipelines",
     "async_get_selected_pipeline_id",
@@ -100,6 +103,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
     await async_setup_pipeline_store(hass)
     async_register_websocket_api(hass)
+    hass.http.register_view(LiveAudioView)
 
     return True
 

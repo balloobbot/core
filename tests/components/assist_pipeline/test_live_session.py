@@ -48,9 +48,8 @@ async def _async_run_live(
     heard = bytearray()
 
     async def listen(token: str) -> None:
-        stream = tts.async_get_stream(hass, token)
-        assert isinstance(stream, tts.AudioStream)
-        assert stream.live
+        stream = assist_pipeline.async_get_live_audio_stream(hass, token)
+        assert stream is not None
         async for chunk in stream.async_stream_result():
             heard.extend(chunk)
 

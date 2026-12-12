@@ -33,6 +33,7 @@ from .error import (
     InvalidPipelineStagesError,
     PipelineError,
 )
+from .live_audio import LiveAudioStream
 from .live_session import _LiveSessionProcessor
 from .models import (
     PIPELINE_STAGE_ORDER,
@@ -55,7 +56,7 @@ class _PipelineProcessor(Protocol):
     """Implementation boundary for processing a pipeline run."""
 
     @property
-    def response_audio(self) -> tts.ResultStream | tts.AudioStream | None:
+    def response_audio(self) -> tts.ResultStream | LiveAudioStream | None:
         """Return the response audio stream."""
 
     @property

@@ -15,13 +15,14 @@ import wave
 
 from voip_utils import SIP_PORT, CallInfo, RtpDatagramProtocol
 from voip_utils.sip import SipEndpoint, get_sip_endpoint
-from voip_utils.voip import AudioOutputChunk
 
 from homeassistant.components import conversation, intent, tts
 from homeassistant.components.assist_pipeline import (
+    LiveAudioStream,
     PipelineEvent,
     PipelineEventType,
     PipelineNotFound,
+    async_get_live_audio_stream,
     async_get_pipeline,
 )
 from homeassistant.components.assist_satellite import (
@@ -511,10 +512,7 @@ class VoipAssistSatellite(VoIPEntity, AssistSatelliteEntity, RtpDatagramProtocol
                 async with asyncio.timeout(_LIVE_PLAYBACK_TIMEOUT):
                     # The stream ends when the session ends
                     await asyncio.shield(live_audio_task)
-                    while not (
-                        self._output_audio_queue.empty() and self._rtp_queue.empty()
-                    ):
-                        await asyncio.sleep(0.02)
+                    await self.wait_for_queued_audio()
 
         _LOGGER.debug("Hanging up")
         if self.call_info is not None:
@@ -525,28 +523,19 @@ class VoipAssistSatellite(VoIPEntity, AssistSatelliteEntity, RtpDatagramProtocol
                 _LOGGER.exception("Error hanging up the call")
         self.disconnect()
 
-    async def _send_live_audio(
-        self, stream: tts.ResultStream | tts.AudioStream
-    ) -> None:
+    async def _send_live_audio(self, stream: LiveAudioStream) -> None:
         """Send the speech of a live session to the caller as it arrives."""
-        header = bytearray()
-        header_done = False
         try:
-            async for chunk in stream.async_stream_result():
-                if not header_done:
-                    # Skip the WAV header, up to the samples
-                    header += chunk
-                    if (data_at := header.find(b"data")) == -1 or len(
-                        header
-                    ) < data_at + 8:
-                        continue
-                    header_done = True
-                    chunk = bytes(header[data_at + 8 :])
-                if chunk:
-                    # The RTP sender takes audio from this queue every 20 ms
-                    self._output_audio_queue.put_nowait(
-                        AudioOutputChunk(chunk, RATE, WIDTH, CHANNELS)
-                    )
+            audio = stream.async_stream_result()
+            if (header := await anext(audio, None)) is None:
+                return
+            with wave.open(io.BytesIO(header), "rb") as wav_file:
+                rate = wav_file.getframerate()
+                width = wav_file.getsampwidth()
+                channels = wav_file.getnchannels()
+            async for chunk in audio:
+                # The RTP sender takes this audio every 20 ms
+                self.queue_audio(chunk, rate, width, channels)
         except Exception:
             _LOGGER.exception("Error sending the audio of the live session")
 
@@ -660,10 +649,14 @@ class VoipAssistSatellite(VoIPEntity, AssistSatelliteEntity, RtpDatagramProtocol
                 event.data
                 and event.data.get("live")
                 and (tts_output := event.data.get("tts_output"))
-                and (stream := tts.async_get_stream(self.hass, tts_output["token"]))
+                and (
+                    live_stream := async_get_live_audio_stream(
+                        self.hass, tts_output["token"]
+                    )
+                )
             ):
                 self._live_audio_task = self.config_entry.async_create_background_task(
-                    self.hass, self._send_live_audio(stream), "voip_live_audio"
+                    self.hass, self._send_live_audio(live_stream), "voip_live_audio"
                 )
         elif event.type == PipelineEventType.STT_END:
             if (self._tones & Tones.PROCESSING) == Tones.PROCESSING:
@@ -700,7 +693,7 @@ class VoipAssistSatellite(VoIPEntity, AssistSatelliteEntity, RtpDatagramProtocol
 
     async def _send_tts(
         self,
-        tts_stream: tts.ResultStream | tts.AudioStream,
+        tts_stream: tts.ResultStream,
         wait_for_tone: bool = True,
     ) -> None:
         """Send TTS audio to caller via RTP."""
