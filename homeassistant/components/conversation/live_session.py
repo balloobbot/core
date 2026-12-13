@@ -1,4 +1,4 @@
-"""LLM API and tools for a live session with a conversation entity."""
+"""LLM tools for a live session with a conversation entity."""
 
 from typing import TYPE_CHECKING, override
 
@@ -6,7 +6,6 @@ import probatio
 
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import llm
-from homeassistant.util.ulid import ulid_now
 
 from .const import DOMAIN
 
@@ -45,30 +44,3 @@ class LiveHangUpTool(llm.Tool):
         """End the session."""
         self._audio_output.async_hang_up()
         return llm.ToolResult(data={"success": True})
-
-
-class LiveSessionAPI(llm.API):
-    """LLM API of one live session.
-
-    Each session has its own ID, so a chat log gets a new instance for a new
-    session.
-    """
-
-    def __init__(self, hass: HomeAssistant, tools: list[llm.Tool]) -> None:
-        """Initialize the API."""
-        super().__init__(
-            hass=hass, id=f"live_session_{ulid_now()}", name="Live session"
-        )
-        self._tools = tools
-
-    @override
-    async def async_get_api_instance(
-        self, llm_context: llm.LLMContext
-    ) -> llm.APIInstance:
-        """Return the instance of the API."""
-        return llm.APIInstance(
-            api=self,
-            api_prompt=LIVE_SESSION_PROMPT,
-            llm_context=llm_context,
-            tools=self._tools,
-        )

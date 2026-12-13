@@ -70,8 +70,12 @@ async def test_llm_api_of_caller(hass: HomeAssistant) -> None:
             return llm.ToolResult(data={})
 
     audio_output = Mock()
-    caller_api = conversation.LiveSessionAPI(
-        hass, [conversation.LiveHangUpTool(audio_output), SnapshotTool()]
+    caller_api = llm.StaticAPI(
+        hass=hass,
+        id="doorbell",
+        name="Doorbell",
+        api_prompt=conversation.LIVE_SESSION_PROMPT,
+        tools=[conversation.LiveHangUpTool(audio_output), SnapshotTool()],
     )
     session = _session(audio_output, caller_api)
 

@@ -7,9 +7,10 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from homeassistant.core import Context, HomeAssistant
 from homeassistant.helpers import intent, llm
+from homeassistant.util.ulid import ulid_now
 
 from .const import DOMAIN
-from .live_session import LiveHangUpTool, LiveSessionAPI
+from .live_session import LIVE_SESSION_PROMPT, LiveHangUpTool
 
 if TYPE_CHECKING:
     from homeassistant.components.tts import PcmFormat
@@ -205,7 +206,15 @@ class LiveSession:
     def get_llm_api(self, hass: HomeAssistant) -> llm.API:
         """Return the API to merge with the APIs that the user selected."""
         if self.llm_api is None:
-            self.llm_api = LiveSessionAPI(hass, [LiveHangUpTool(self.audio_output)])
+            # A new ID for each session, so a chat log does not keep the tools
+            # of an earlier session
+            self.llm_api = llm.StaticAPI(
+                hass=hass,
+                id=f"live_session_{ulid_now()}",
+                name="Live session",
+                api_prompt=LIVE_SESSION_PROMPT,
+                tools=[LiveHangUpTool(self.audio_output)],
+            )
         return self.llm_api
 
     def as_llm_context(self, conversing_domain: str) -> llm.LLMContext:
