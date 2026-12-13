@@ -241,8 +241,7 @@ class GoogleGenerativeAILiveConversationEntity(
         apis: list[str | llm.API] = []
         if user_apis := options.get(CONF_LLM_HASS_API):
             apis.extend([user_apis] if isinstance(user_apis, str) else user_apis)
-        if session.llm_api is not None:
-            apis.append(session.llm_api)
+        apis.append(session.get_llm_api(self.hass))
 
         try:
             await chat_log.async_provide_llm_data(

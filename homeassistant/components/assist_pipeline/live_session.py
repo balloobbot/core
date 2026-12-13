@@ -4,19 +4,16 @@ import asyncio
 from collections.abc import AsyncGenerator, AsyncIterable, Callable
 from contextlib import suppress
 import logging
-from typing import TYPE_CHECKING, override
-
-import probatio
+from typing import TYPE_CHECKING
 
 from homeassistant.components import conversation, tts
-from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers import chat_session, llm
-from homeassistant.util.ulid import ulid_now
+from homeassistant.core import callback
+from homeassistant.helpers import chat_session
 
 from .agent_pipeline import _async_stream_until_stopped
 from .audio_enhancer import EnhancedAudioChunk
 from .audio_input import AudioInput, validate_audio_input
-from .const import DOMAIN, SAMPLE_CHANNELS, SAMPLE_RATE, SAMPLE_WIDTH
+from .const import SAMPLE_CHANNELS, SAMPLE_RATE, SAMPLE_WIDTH
 from .controller import PipelineController
 from .conversation_helpers import convert_intent_errors, intent_input_language
 from .error import PipelineRunValidationError
@@ -34,14 +31,6 @@ END_REASON_HANG_UP = "hang_up"
 END_REASON_CLOSED = "closed"
 END_REASON_ERROR = "error"
 
-LIVE_SESSION_PROMPT = (
-    "You are in a live voice call with the user. "
-    "Keep your answers short, as in a spoken conversation. "
-    "The user can interrupt you. Then stop and listen, the call continues. "
-    "Call the hang_up tool only after the user says goodbye or asks to end the "
-    "call. Say goodbye before you call it."
-)
-
 _OUTPUT_CHUNK_MS = 20
 # Speech that the output sends ahead of real time, to absorb timing jitter.
 # Speech that was sent cannot be dropped when the user interrupts.
@@ -52,60 +41,6 @@ _OUTPUT_MAX_QUEUED_SECONDS = 120
 _OUTPUT_DRAIN_MARGIN = 2
 
 
-class _HangUpTool(llm.Tool):
-    """Tool to end a live session."""
-
-    name = "hang_up"
-    description = (
-        "End the voice call. Use it only after the user says goodbye or asks "
-        "to end the call."
-    )
-    parameters = probatio.Schema({})
-    integration = DOMAIN
-
-    def __init__(self, hang_up: Callable[[], None]) -> None:
-        """Initialize the tool."""
-        self._hang_up = hang_up
-
-    @override
-    async def async_call(
-        self,
-        hass: HomeAssistant,
-        tool_input: llm.ToolInput,
-        llm_context: llm.LLMContext,
-    ) -> llm.ToolResult:
-        """End the session."""
-        self._hang_up()
-        return llm.ToolResult(data={"success": True})
-
-
-class LiveSessionAPI(llm.API):
-    """LLM API of one live session.
-
-    Each session has its own ID, so a chat log gets a new instance for a new
-    session.
-    """
-
-    def __init__(self, hass: HomeAssistant, hang_up: Callable[[], None]) -> None:
-        """Initialize the API."""
-        super().__init__(
-            hass=hass, id=f"live_session_{ulid_now()}", name="Live session"
-        )
-        self._hang_up = hang_up
-
-    @override
-    async def async_get_api_instance(
-        self, llm_context: llm.LLMContext
-    ) -> llm.APIInstance:
-        """Return the instance of the API."""
-        return llm.APIInstance(
-            api=self,
-            api_prompt=LIVE_SESSION_PROMPT,
-            llm_context=llm_context,
-            tools=[_HangUpTool(self._hang_up)],
-        )
-
-
 class _PacedAudioOutput:
     """Speech of a live session, as one audio stream at real time.
 
@@ -114,9 +49,12 @@ class _PacedAudioOutput:
     dropped when the user interrupts.
     """
 
-    def __init__(self, response_audio: LiveAudioStream) -> None:
+    def __init__(
+        self, response_audio: LiveAudioStream, hang_up: Callable[[], None]
+    ) -> None:
         """Initialize the output."""
         self._response_audio = response_audio
+        self._hang_up = hang_up
         self._queue = bytearray()
         self._bytes_per_second = 0
         self._bytes_per_chunk = 0
@@ -159,6 +97,11 @@ class _PacedAudioOutput:
         """Drop the queued speech."""
         self._queue.clear()
         self._empty.set()
+
+    @callback
+    def async_hang_up(self) -> None:
+        """End the session. The queued speech is still sent."""
+        self._hang_up()
 
     async def async_drain(self) -> None:
         """Wait until the queued speech was sent, or should have been sent."""
@@ -279,7 +222,7 @@ class _LiveSessionProcessor:
             return
 
         self.host.start_debug_recording(f"01_live_input-{self._agent_id}")
-        self._output = _PacedAudioOutput(self.response_audio)
+        self._output = _PacedAudioOutput(self.response_audio, self._async_hang_up)
         session = conversation.LiveSession(
             context=self.host.context,
             conversation_id=request.session.conversation_id,
@@ -294,7 +237,6 @@ class _LiveSessionProcessor:
             ),
             audio_input=self._async_input_audio(audio_stream),
             audio_output=self._output,
-            llm_api=LiveSessionAPI(self.host.hass, self._async_hang_up),
             start_message=self.host.live_start_message,
             extra_system_prompt=request.conversation_extra_system_prompt,
         )

@@ -5,10 +5,11 @@ from collections.abc import AsyncGenerator, AsyncIterable, Callable
 from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
-from homeassistant.core import Context
+from homeassistant.core import Context, HomeAssistant
 from homeassistant.helpers import intent, llm
 
 from .const import DOMAIN
+from .live_session import LiveHangUpTool, LiveSessionAPI
 
 if TYPE_CHECKING:
     from homeassistant.components.tts import PcmFormat
@@ -140,6 +141,9 @@ class LiveAudioOutput(Protocol):
     def async_clear(self) -> None:
         """Drop the queued speech, for example when the user interrupts."""
 
+    def async_hang_up(self) -> None:
+        """End the session. The audio of the user ends, the queued speech plays."""
+
 
 @dataclass(slots=True)
 class LiveSession:
@@ -177,7 +181,7 @@ class LiveSession:
     """Where to send the speech of the entity."""
 
     llm_api: llm.API | None = None
-    """API of the session, to merge with the APIs that the user selected."""
+    """API of the caller. Without it, the session has an API to hang up."""
 
     extra_system_prompt: str | None = None
     """Extra prompt to provide extra info to LLMs how to understand the session."""
@@ -197,6 +201,12 @@ class LiveSession:
             "extra_system_prompt": self.extra_system_prompt,
             "input_format": asdict(self.input_format),
         }
+
+    def get_llm_api(self, hass: HomeAssistant) -> llm.API:
+        """Return the API to merge with the APIs that the user selected."""
+        if self.llm_api is None:
+            self.llm_api = LiveSessionAPI(hass, [LiveHangUpTool(self.audio_output)])
+        return self.llm_api
 
     def as_llm_context(self, conversing_domain: str) -> llm.LLMContext:
         """Return the session as an LLM context."""

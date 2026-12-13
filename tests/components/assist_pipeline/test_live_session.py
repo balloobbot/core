@@ -101,10 +101,12 @@ async def test_live_session_hang_up(
     async def handler(
         session: conversation.LiveSession, chat_log: conversation.ChatLog
     ) -> None:
-        assert session.llm_api is not None
-        session_api_ids.append(session.llm_api.id)
+        # The pipeline gives no API. The session then has one to hang up.
+        assert session.llm_api is None
+        llm_api = session.get_llm_api(hass)
+        session_api_ids.append(llm_api.id)
         await chat_log.async_provide_llm_data(
-            session.as_llm_context("test"), [session.llm_api], None, None
+            session.as_llm_context("test"), [llm_api], None, None
         )
         assert chat_log.llm_api is not None
         tools.extend(tool.name for tool in chat_log.llm_api.tools)
@@ -145,6 +147,39 @@ async def test_live_session_hang_up(
     ]
     assert events[1].data is not None
     assert events[1].data["delta"]["content"] == "bye"
+    assert events[-1].data == {"reason": "hang_up"}
+
+
+async def test_live_session_hang_up_without_tool(
+    hass: HomeAssistant, live_agent: MockAudioConversationEntity
+) -> None:
+    """Test a live session that the conversation entity ends without a model."""
+    speech = b"\x01\x02" * 1600  # 100 ms
+    more_audio = asyncio.Event()
+
+    async def audio() -> AsyncGenerator[bytes]:
+        yield make_10ms_chunk(b"part1")
+        await more_audio.wait()
+        yield make_10ms_chunk(b"part2")
+
+    async def handler(
+        session: conversation.LiveSession, chat_log: conversation.ChatLog
+    ) -> None:
+        session.audio_output.async_start(OUTPUT_FORMAT)
+        stream = aiter(session.audio_input)
+        await anext(stream)
+        session.audio_output.async_write(speech)
+        session.audio_output.async_hang_up()
+        more_audio.set()
+        assert [chunk async for chunk in stream] == []
+
+    live_agent.live_session_handler = handler
+    events: list[assist_pipeline.PipelineEvent] = []
+
+    heard = await _async_run_live(hass, audio(), events)
+
+    # The queued speech still plays
+    assert speech in heard
     assert events[-1].data == {"reason": "hang_up"}
 
 

@@ -46,6 +46,7 @@ from .const import (
 from .default_agent import async_setup_default_agent
 from .entity import ConversationEntity
 from .http import async_setup as async_setup_conversation_http
+from .live_session import LiveHangUpTool, LiveSessionAPI
 from .models import (
     AbstractConversationAgent,
     AgentInfo,
@@ -82,7 +83,9 @@ __all__ = [
     "ConversationTraceEventType",
     "ConverseError",
     "LiveAudioOutput",
+    "LiveHangUpTool",
     "LiveSession",
+    "LiveSessionAPI",
     "SystemContent",
     "ToolResultContent",
     "ToolResultContentDeltaDict",
