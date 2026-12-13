@@ -34,6 +34,9 @@ class AssistSatelliteEntityFeature(IntFlag):
     START_LIVE_SESSION = 4
     """Device supports starting live sessions."""
 
+    LIVE_SESSION = 8
+    """Device hears the user while it plays audio, so its runs can be live sessions."""
+
 
 class AssistSatelliteService(StrEnum):
     """Store keys for assist satellite services."""

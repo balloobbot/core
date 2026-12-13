@@ -29,6 +29,7 @@ from homeassistant.components.assist_satellite import (
 from homeassistant.components.assist_satellite.const import DOMAIN, PREANNOUNCE_URL
 from homeassistant.components.assist_satellite.entity import (
     LIVE_ASK_QUESTION_PROMPT,
+    LIVE_SINGLE_COMMAND_PROMPT,
     AssistSatelliteState,
 )
 from homeassistant.components.media_source import PlayMedia
@@ -1557,3 +1558,61 @@ async def test_start_conversation_live_session(
 
     assert live_sessions == [("The laundry is done.", "The user is in the kitchen.")]
     assert not live_entity.start_conversations
+
+
+@pytest.mark.parametrize(
+    ("supported_features", "pipeline_supports_live", "expected"),
+    [
+        (AssistSatelliteEntityFeature.LIVE_SESSION, True, True),
+        (AssistSatelliteEntityFeature.LIVE_SESSION, False, False),
+        (AssistSatelliteEntityFeature.START_LIVE_SESSION, True, False),
+    ],
+)
+async def test_run_is_live_session(
+    hass: HomeAssistant,
+    init_components: ConfigEntry,
+    entity: MockAssistSatellite,
+    supported_features: AssistSatelliteEntityFeature,
+    pipeline_supports_live: bool,
+    expected: bool,
+) -> None:
+    """Test which runs that the satellite starts are live sessions."""
+    entity._attr_supported_features = supported_features
+    with patch(
+        "homeassistant.components.assist_satellite.entity.async_pipeline_supports_live",
+        return_value=pipeline_supports_live,
+    ):
+        assert entity._async_run_is_live_session() is expected
+
+
+@pytest.mark.parametrize(
+    ("live", "live_single_command", "extra_system_prompt", "expected_prompt"),
+    [
+        (True, True, None, LIVE_SINGLE_COMMAND_PROMPT),
+        (True, False, None, None),
+        (False, True, None, None),
+        # The prompt of an action has priority
+        (True, True, "Ask about the door", "Ask about the door"),
+    ],
+)
+async def test_live_single_command_prompt(
+    hass: HomeAssistant,
+    init_components: ConfigEntry,
+    entity: MockAssistSatellite,
+    live: bool,
+    live_single_command: bool,
+    extra_system_prompt: str | None,
+    expected_prompt: str | None,
+) -> None:
+    """Test the prompt of a live session that is for one command."""
+    entity._extra_system_prompt = extra_system_prompt
+    with patch(
+        "homeassistant.components.assist_satellite.entity.async_pipeline_from_audio_stream"
+    ) as mock_pipeline:
+        await entity.async_accept_pipeline_from_satellite(
+            object(), live=live, live_single_command=live_single_command
+        )
+
+    kwargs = mock_pipeline.call_args.kwargs
+    assert kwargs["live"] is live
+    assert kwargs["conversation_extra_system_prompt"] == expected_prompt

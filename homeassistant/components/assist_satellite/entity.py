@@ -51,6 +51,20 @@ LIVE_ASK_QUESTION_PROMPT = (
     "the hang_up tool. The user does not have to say goodbye in this call."
 )
 
+# Prompt for the conversation entity in a live session that is for one command,
+# such as a session that a wake word starts
+LIVE_SINGLE_COMMAND_PROMPT = (
+    "The user started this session to give you one command or to ask one question. "
+    "Do what the user asks and answer in one or two short sentences. "
+    "Then call the hang_up tool at once. This replaces the rule of the hang_up "
+    "tool to wait for a goodbye: the user does not say goodbye, and you do not "
+    "say goodbye. "
+    "Do not wait for a follow-up, and do not ask if there is something else. "
+    "Keep the session open only when you need an answer from the user to do the "
+    "command, for example when you must ask which device the user means. "
+    "If you hear no command, call the hang_up tool."
+)
+
 
 class AssistSatelliteState(StrEnum):
     """Valid states of an Assist satellite entity."""
@@ -384,6 +398,13 @@ class AssistSatelliteEntity(entity.Entity):
             & AssistSatelliteEntityFeature.START_LIVE_SESSION
         ) and async_pipeline_supports_live(self.hass, self._resolve_pipeline())
 
+    @callback
+    def _async_run_is_live_session(self) -> bool:
+        """Return whether a run that the satellite starts is a live session."""
+        return bool(
+            (self.supported_features or 0) & AssistSatelliteEntityFeature.LIVE_SESSION
+        ) and async_pipeline_supports_live(self.hass, self._resolve_pipeline())
+
     async def async_internal_ask_question(
         self,
         question: str | None = None,
@@ -531,12 +552,15 @@ class AssistSatelliteEntity(entity.Entity):
         wake_word_audio_ms: int | None = None,
         live: bool = False,
         live_start_message: str | None = None,
+        live_single_command: bool = False,
     ) -> None:
         """Triggers an Assist pipeline in Home Assistant from a satellite.
 
         A live run is one session: audio_stream and the response audio stay
         open until the conversation entity hangs up or the stream ends. With
         live_start_message, the conversation entity says that message first.
+        With live_single_command, the conversation entity is told to hang up
+        after the first command of the user.
 
         silence_seconds in audio_settings is always taken from the satellite's
         VAD sensitivity.
@@ -546,6 +570,8 @@ class AssistSatelliteEntity(entity.Entity):
         # Consume system prompt in first pipeline
         extra_system_prompt = self._extra_system_prompt
         self._extra_system_prompt = None
+        if live and live_single_command and extra_system_prompt is None:
+            extra_system_prompt = LIVE_SINGLE_COMMAND_PROMPT
 
         if self._wake_word_intercept_future and start_stage in (
             PipelineStage.WAKE_WORD,
