@@ -3,7 +3,7 @@
 from dataclasses import replace
 from typing import override
 
-from aioesphomeapi import EntityInfo, SelectInfo, SelectState
+from aioesphomeapi import EntityInfo, SelectInfo, SelectState, VoiceAssistantFeature
 
 from homeassistant.components.assist_pipeline import (
     AssistPipelineSelect,
@@ -19,6 +19,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .const import (
     DOMAIN,
+    DOUBLE_PRESS_PIPELINE_SELECT_KEY,
     NO_WAKE_WORD,
     VOICE_ASSISTANT_SELECT_COUNT,
     WAKE_WORD_SELECT_KEY,
@@ -76,11 +77,21 @@ def _voice_assistant_selects(
     hass: HomeAssistant, entry_data: RuntimeEntryData
 ) -> list[SelectEntity]:
     """Build the selects that exist only while the device offers a voice assistant."""
+    assert entry_data.device_info is not None
+    feature_flags = entry_data.device_info.voice_assistant_feature_flags_compat(
+        entry_data.api_version
+    )
+    double_press_selects = (
+        [EsphomeDoublePressPipelineSelect(hass, entry_data)]
+        if feature_flags & VoiceAssistantFeature.DOUBLE_PRESS
+        else []
+    )
     return [
         *(
             EsphomeAssistPipelineSelect(hass, entry_data, index=index)
             for index in range(VOICE_ASSISTANT_SELECT_COUNT)
         ),
+        *double_press_selects,
         EsphomeVadSensitivitySelect(hass, entry_data),
         *(
             EsphomeAssistSatelliteWakeWordSelect(entry_data, index=index)
@@ -127,6 +138,20 @@ class EsphomeAssistPipelineSelect(EsphomeAssistEntity, AssistPipelineSelect):
         AssistPipelineSelect.__init__(
             self, hass, DOMAIN, self._device_info.mac_address, index=index
         )
+
+
+class EsphomeDoublePressPipelineSelect(EsphomeAssistPipelineSelect):
+    """Pipeline selector for a double press of the button of an esphome device.
+
+    The device starts a run on a double press only while this entity is enabled.
+    """
+
+    entity_description = SelectEntityDescription(
+        key=DOUBLE_PRESS_PIPELINE_SELECT_KEY,
+        translation_key=DOUBLE_PRESS_PIPELINE_SELECT_KEY,
+        entity_category=EntityCategory.CONFIG,
+        entity_registry_enabled_default=False,
+    )
 
 
 class EsphomeVadSensitivitySelect(EsphomeAssistEntity, VadSensitivitySelect):

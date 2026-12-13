@@ -52,11 +52,13 @@ WAKE_WORDS_API_PATH = "/api/esphome/wake_words"
 ASSIST_SATELLITE_KEY: Final[str] = "assist_satellite"
 TIMER_LIST_KEY: Final[str] = "timer_list"
 VOICE_ASSISTANT_SELECT_COUNT: Final[int] = 2
+DOUBLE_PRESS_PIPELINE_SELECT_KEY: Final[str] = "pipeline_double_press"
 VOICE_ASSISTANT_SELECT_KEYS: Final[tuple[str, ...]] = (
     *(
         indexed_select_key("pipeline", index)
         for index in range(VOICE_ASSISTANT_SELECT_COUNT)
     ),
+    DOUBLE_PRESS_PIPELINE_SELECT_KEY,
     "vad_sensitivity",
     *(
         indexed_select_key(WAKE_WORD_SELECT_KEY, index)

@@ -42,6 +42,7 @@ async def test_voice_assistant_select_keys_match_the_entities(
         mock_client=mock_client,
         device_info={
             "voice_assistant_feature_flags": VoiceAssistantFeature.VOICE_ASSISTANT
+            | VoiceAssistantFeature.DOUBLE_PRESS
         },
     )
     await hass.async_block_till_done()
@@ -182,7 +183,7 @@ async def test_selects_restored_when_a_voice_assistant_returns(
     entity_info = [
         SelectInfo(object_id="myselect", key=1, name="my select", options=["a", "b"])
     ]
-    flags = VoiceAssistantFeature.VOICE_ASSISTANT
+    flags = VoiceAssistantFeature.VOICE_ASSISTANT | VoiceAssistantFeature.DOUBLE_PRESS
     device = await mock_esphome_device(
         mock_client=mock_client,
         entity_info=entity_info,
@@ -228,6 +229,7 @@ async def test_selects_removed_when_a_voice_assistant_goes_away(
         states=[SelectState(key=1, state="a")],
         device_info={
             "voice_assistant_feature_flags": VoiceAssistantFeature.VOICE_ASSISTANT
+            | VoiceAssistantFeature.DOUBLE_PRESS
         },
     )
     await hass.async_block_till_done()
@@ -488,3 +490,52 @@ async def test_wake_word_select_first_active_wake_word(
     state_2 = hass.states.get("select.test_wake_word_2")
     assert state_2 is not None
     assert state_2.state == NO_WAKE_WORD
+
+
+async def test_double_press_pipeline_select(
+    hass: HomeAssistant,
+    entity_registry: er.EntityRegistry,
+    mock_client: APIClient,
+    mock_esphome_device: MockESPHomeDeviceType,
+) -> None:
+    """Test a device with a double press start gets a disabled pipeline select."""
+    device = await mock_esphome_device(
+        mock_client=mock_client,
+        device_info={
+            "voice_assistant_feature_flags": VoiceAssistantFeature.VOICE_ASSISTANT
+            | VoiceAssistantFeature.DOUBLE_PRESS
+        },
+    )
+    await hass.async_block_till_done()
+
+    entity_id = entity_registry.async_get_entity_id(
+        Platform.SELECT,
+        DOMAIN,
+        f"{device.device_info.mac_address}-pipeline_double_press",
+    )
+    assert entity_id == "select.test_double_press_assistant"
+    entry = entity_registry.async_get(entity_id)
+    assert entry is not None
+    assert entry.disabled_by is er.RegistryEntryDisabler.INTEGRATION
+
+
+async def test_no_double_press_pipeline_select(
+    hass: HomeAssistant,
+    entity_registry: er.EntityRegistry,
+    mock_client: APIClient,
+    mock_esphome_device: MockESPHomeDeviceType,
+) -> None:
+    """Test a device without a double press start gets no pipeline select for it."""
+    device = await mock_esphome_device(
+        mock_client=mock_client,
+        device_info={
+            "voice_assistant_feature_flags": VoiceAssistantFeature.VOICE_ASSISTANT
+        },
+    )
+    await hass.async_block_till_done()
+
+    assert not entity_registry.async_get_entity_id(
+        Platform.SELECT,
+        DOMAIN,
+        f"{device.device_info.mac_address}-pipeline_double_press",
+    )
