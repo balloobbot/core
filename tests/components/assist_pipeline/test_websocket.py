@@ -1392,6 +1392,7 @@ async def test_list_pipelines(
                 "prefer_local_intents": False,
             }
         ],
+        "live_pipelines": [],
         "preferred_pipeline": ANY,
     }
 

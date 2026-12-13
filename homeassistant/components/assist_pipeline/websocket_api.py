@@ -71,6 +71,7 @@ def async_register_websocket_api(hass: HomeAssistant) -> None:
                 probatio.Optional("device_id"): probatio.Any(str, None),
                 probatio.Optional("timeout"): probatio.Any(int, float),
                 probatio.Optional("live"): bool,
+                probatio.Optional("live_start_message"): str,
             },
         ),
         probatio.TaggedUnion(
@@ -238,6 +239,7 @@ async def websocket_run(
             wake_word_settings=wake_word_settings,
             audio_settings=audio_settings or AudioSettings(),
             live=msg.get("live", False),
+            live_start_message=msg.get("live_start_message"),
         )
     except PipelineError as error:
         send_validation_error(error)

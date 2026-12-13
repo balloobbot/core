@@ -4,6 +4,7 @@ import asyncio
 from collections.abc import AsyncGenerator
 
 import pytest
+from pytest_homeassistant.typing import ClientSessionGenerator, WebSocketGenerator
 
 from homeassistant.components import assist_pipeline, conversation, stt, tts
 from homeassistant.components.assist_pipeline import PipelineEventType
@@ -342,3 +343,64 @@ async def test_pipeline_supports_live(
     assert not assist_pipeline.async_pipeline_supports_live(
         hass, "conversation.not_there"
     )
+
+
+async def test_live_session_websocket(
+    hass: HomeAssistant,
+    hass_ws_client: WebSocketGenerator,
+    hass_client: ClientSessionGenerator,
+    live_agent: MockAudioConversationEntity,
+) -> None:
+    """Test a live session of a WebSocket client, like a phone app."""
+    speech = b"\x01\x02" * 1600  # 100 ms
+    start_messages: list[str | None] = []
+
+    async def handler(
+        session: conversation.LiveSession, chat_log: conversation.ChatLog
+    ) -> None:
+        start_messages.append(session.start_message)
+        session.audio_output.async_start(OUTPUT_FORMAT)
+        stream = aiter(session.audio_input)
+        assert await anext(stream) == make_10ms_chunk(b"part1")
+        session.audio_output.async_write(speech)
+        session.audio_output.async_hang_up()
+        assert [chunk async for chunk in stream] == []
+
+    live_agent.live_session_handler = handler
+    client = await hass_ws_client(hass)
+
+    await client.send_json_auto_id({"type": "assist_pipeline/pipeline/list"})
+    msg = await client.receive_json()
+    assert msg["result"]["live_pipelines"] == [AUDIO_AGENT_ID]
+
+    await client.send_json_auto_id(
+        {
+            "type": "assist_pipeline/run",
+            "start_stage": "stt",
+            "end_stage": "tts",
+            "input": {"sample_rate": 16000},
+            "pipeline": AUDIO_AGENT_ID,
+            "live": True,
+            "live_start_message": "Hello",
+        }
+    )
+    msg = await client.receive_json()
+    assert msg["success"]
+
+    msg = await client.receive_json()
+    assert msg["event"]["type"] == "run-start"
+    data = msg["event"]["data"]
+    assert data["live"] is True
+    handler_id = data["runner_data"]["stt_binary_handler_id"]
+
+    http_client = await hass_client()
+    response = await http_client.get(data["tts_output"]["url"])
+    await client.send_bytes(bytes([handler_id]) + make_10ms_chunk(b"part1"))
+
+    # A WAV stream, without the header
+    assert speech in (await response.read())[44:]
+
+    msg = await client.receive_json()
+    assert msg["event"]["type"] == "run-end"
+    assert msg["event"]["data"] == {"reason": "hang_up"}
+    assert start_messages == ["Hello"]

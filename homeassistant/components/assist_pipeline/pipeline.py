@@ -489,12 +489,15 @@ class PipelineStorageCollectionWebsocket(
         self, hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict
     ) -> None:
         """List items."""
+        entity_pipelines = async_get_conversation_entity_pipelines(hass)
         connection.send_result(
             msg["id"],
             {
-                "pipelines": [
-                    *async_get_pipelines(hass),
-                    *async_get_conversation_entity_pipelines(hass),
+                "pipelines": [*async_get_pipelines(hass), *entity_pipelines],
+                "live_pipelines": [
+                    pipeline.id
+                    for pipeline in entity_pipelines
+                    if async_pipeline_supports_live(hass, pipeline.id)
                 ],
                 "preferred_pipeline": (
                     self.storage_collection.async_get_preferred_item()
