@@ -350,6 +350,7 @@ async def test_live_session_websocket(
     hass_ws_client: WebSocketGenerator,
     hass_client: ClientSessionGenerator,
     live_agent: MockAudioConversationEntity,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Test a live session of a WebSocket client, like a phone app."""
     speech = b"\x01\x02" * 1600  # 100 ms
@@ -392,6 +393,8 @@ async def test_live_session_websocket(
     data = msg["event"]["data"]
     assert data["live"] is True
     handler_id = data["runner_data"]["stt_binary_handler_id"]
+    # A live session has no fixed length
+    assert data["runner_data"]["timeout"] is None
 
     http_client = await hass_client()
     response = await http_client.get(data["tts_output"]["url"])
@@ -404,3 +407,9 @@ async def test_live_session_websocket(
     assert msg["event"]["type"] == "run-end"
     assert msg["event"]["data"] == {"reason": "hang_up"}
     assert start_messages == ["Hello"]
+
+    # Audio that was sent before the client saw the end is not an error
+    await client.send_bytes(bytes([handler_id]) + make_10ms_chunk(b"late"))
+    await client.send_json_auto_id({"type": "ping"})
+    assert (await client.receive_json())["type"] == "pong"
+    assert "non-existing handler" not in caplog.text

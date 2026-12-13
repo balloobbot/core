@@ -44,6 +44,9 @@ CAPTURE_WIDTH: Final = 2
 CAPTURE_CHANNELS: Final = 1
 MAX_CAPTURE_TIMEOUT: Final = 60.0
 
+# Seconds that audio of a client is still accepted after a live run ended
+LIVE_HANDLER_GRACE_SECONDS: Final = 1
+
 
 @callback
 def async_register_websocket_api(hass: HomeAssistant) -> None:
@@ -134,7 +137,9 @@ async def websocket_run(
         )
         return
 
-    timeout = msg.get("timeout", DEFAULT_PIPELINE_TIMEOUT)
+    live = msg.get("live", False)
+    # A live session has no fixed length
+    timeout = msg.get("timeout", None if live else DEFAULT_PIPELINE_TIMEOUT)
     start_stage = PipelineStage(msg["start_stage"])
     end_stage = PipelineStage(msg["end_stage"])
     handler_id: int | None = None
@@ -238,7 +243,7 @@ async def websocket_run(
             },
             wake_word_settings=wake_word_settings,
             audio_settings=audio_settings or AudioSettings(),
-            live=msg.get("live", False),
+            live=live,
             live_start_message=msg.get("live_start_message"),
         )
     except PipelineError as error:
@@ -279,8 +284,12 @@ async def websocket_run(
             )
         finally:
             if unregister_handler is not None:
-                # Unregister binary handler
-                unregister_handler()
+                if live:
+                    # The client still sends audio when the entity hangs up
+                    hass.loop.call_later(LIVE_HANDLER_GRACE_SECONDS, unregister_handler)
+                else:
+                    # Unregister binary handler
+                    unregister_handler()
 
 
 @callback
