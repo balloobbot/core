@@ -6,22 +6,42 @@ from typing import Any, override
 
 from elevenlabs import AsyncElevenLabs
 from elevenlabs.core import ApiError
-from httpx2 import ConnectError
+from httpx2 import ConnectError, HTTPError
 import probatio
 
-from homeassistant.config_entries import ConfigFlow, ConfigFlowResult, OptionsFlow
-from homeassistant.const import CONF_API_KEY, CONF_MODEL
+from homeassistant.config_entries import (
+    SOURCE_USER,
+    ConfigEntryState,
+    ConfigFlow,
+    ConfigFlowResult,
+    ConfigSubentryFlow,
+    OptionsFlow,
+    SubentryFlowResult,
+)
+from homeassistant.const import (
+    CONF_API_KEY,
+    CONF_LLM_HASS_API,
+    CONF_MODEL,
+    CONF_NAME,
+    CONF_PROMPT,
+)
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import llm
 from homeassistant.helpers.httpx_client import get_async_client
 from homeassistant.helpers.selector import (
     SelectOptionDict,
     SelectSelector,
     SelectSelectorConfig,
+    SelectSelectorMode,
+    TemplateSelector,
 )
 
 from . import ElevenLabsConfigEntry
+from .agent import async_create_agent
 from .const import (
+    CONF_AGENT_ID,
     CONF_CONFIGURE_VOICE,
+    CONF_LLM,
     CONF_SIMILARITY,
     CONF_STABILITY,
     CONF_STT_AUTO_LANGUAGE,
@@ -151,6 +171,15 @@ class ElevenLabsConfigFlow(ConfigFlow, domain=DOMAIN):
     ) -> OptionsFlow:
         """Create the options flow."""
         return ElevenLabsOptionsFlow(config_entry)
+
+    @classmethod
+    @callback
+    @override
+    def async_get_supported_subentry_types(
+        cls, config_entry: ElevenLabsConfigEntry
+    ) -> dict[str, type[ConfigSubentryFlow]]:
+        """Return subentries supported by this integration."""
+        return {"conversation": ConversationSubentryFlowHandler}
 
 
 class ElevenLabsOptionsFlow(OptionsFlow):
@@ -299,4 +328,122 @@ class ElevenLabsOptionsFlow(OptionsFlow):
                     ),
                 ): bool,
             }
+        )
+
+
+class ConversationSubentryFlowHandler(ConfigSubentryFlow):
+    """Handle the subentry flow of a conversation entity."""
+
+    def __init__(self) -> None:
+        """Initialize the subentry flow."""
+        self.options: dict[str, Any] = {}
+
+    @property
+    def _is_new(self) -> bool:
+        """Return if this is a new subentry."""
+        return self.source == SOURCE_USER
+
+    async def async_step_user(
+        self, user_input: dict[str, Any] | None = None
+    ) -> SubentryFlowResult:
+        """Add a conversation entity."""
+        self.options = {
+            CONF_PROMPT: llm.DEFAULT_INSTRUCTIONS_PROMPT,
+            CONF_LLM_HASS_API: [llm.LLM_API_ASSIST],
+        }
+        if voice := self._get_entry().options.get(CONF_VOICE):
+            self.options[CONF_VOICE] = voice
+        return await self.async_step_init(user_input)
+
+    async def async_step_reconfigure(
+        self, user_input: dict[str, Any] | None = None
+    ) -> SubentryFlowResult:
+        """Reconfigure a conversation entity."""
+        self.options = dict(self._get_reconfigure_subentry().data)
+        return await self.async_step_init(user_input)
+
+    async def async_step_init(
+        self, user_input: dict[str, Any] | None = None
+    ) -> SubentryFlowResult:
+        """Manage the options of a conversation entity."""
+        entry: ElevenLabsConfigEntry = self._get_entry()
+        if entry.state is not ConfigEntryState.LOADED:
+            return self.async_abort(reason="entry_not_loaded")
+        client = entry.runtime_data.client
+
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            if not user_input.get(CONF_LLM_HASS_API):
+                user_input.pop(CONF_LLM_HASS_API, None)
+            if not self._is_new:
+                # The agent in the ElevenLabs account stays the same. A live
+                # session gives it the options
+                return self.async_update_and_abort(
+                    entry,
+                    self._get_reconfigure_subentry(),
+                    data={**user_input, CONF_AGENT_ID: self.options[CONF_AGENT_ID]},
+                )
+            name = user_input.pop(CONF_NAME)
+            try:
+                agent_id = await async_create_agent(client, name)
+            except ApiError, HTTPError:
+                _LOGGER.exception("Error creating the ElevenLabs agent")
+                errors["base"] = "cannot_create_agent"
+                self.options = {**user_input, CONF_NAME: name}
+            else:
+                return self.async_create_entry(
+                    title=name, data={**user_input, CONF_AGENT_ID: agent_id}
+                )
+
+        try:
+            models = sorted(
+                model.llm
+                for model in (await client.conversational_ai.llm.list()).llms
+                if not model.is_checkpoint
+            )
+        except ApiError, HTTPError:
+            # The user can still enter the ID of a model
+            models = []
+
+        schema: dict[Any, Any] = {}
+        if self._is_new:
+            schema[probatio.Required(CONF_NAME)] = str
+        schema.update(
+            {
+                probatio.Optional(CONF_PROMPT): TemplateSelector(),
+                probatio.Optional(CONF_LLM_HASS_API): SelectSelector(
+                    SelectSelectorConfig(
+                        options=[
+                            SelectOptionDict(label=api.name, value=api.id)
+                            for api in llm.async_get_apis(self.hass)
+                        ],
+                        multiple=True,
+                    )
+                ),
+                probatio.Required(CONF_VOICE): SelectSelector(
+                    SelectSelectorConfig(
+                        options=[
+                            SelectOptionDict(label=voice.name, value=voice.voice_id)
+                            for voice in sorted(
+                                entry.runtime_data.voices, key=lambda v: v.name or ""
+                            )
+                            if voice.name
+                        ]
+                    )
+                ),
+                probatio.Optional(CONF_LLM): SelectSelector(
+                    SelectSelectorConfig(
+                        options=models,
+                        mode=SelectSelectorMode.DROPDOWN,
+                        custom_value=True,
+                    )
+                ),
+            }
+        )
+        return self.async_show_form(
+            step_id="init",
+            data_schema=self.add_suggested_values_to_schema(
+                probatio.Schema(schema), self.options
+            ),
+            errors=errors,
         )
