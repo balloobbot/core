@@ -14,6 +14,7 @@ DEFAULT_EVALUATION_NAME = "OpenAI Evaluation"
 DEFAULT_AI_TASK_NAME = "OpenAI AI Task"
 DEFAULT_STT_NAME = "OpenAI STT"
 DEFAULT_TTS_NAME = "OpenAI TTS"
+DEFAULT_LIVE_NAME = "OpenAI Live"
 DEFAULT_NAME = "OpenAI Conversation"
 
 CONF_CHAT_MODEL = "chat_model"
@@ -30,6 +31,7 @@ CONF_TEMPERATURE = "temperature"
 CONF_TOP_P = "top_p"
 CONF_TTS_SPEED = "tts_speed"
 CONF_VERBOSITY = "verbosity"
+CONF_VOICE = "voice"
 CONF_WEB_SEARCH = "web_search"
 CONF_WEB_SEARCH_USER_LOCATION = "user_location"
 CONF_WEB_SEARCH_CONTEXT_SIZE = "search_context_size"
@@ -126,6 +128,27 @@ RECOMMENDED_STT_OPTIONS: dict[str, Any] = {}
 RECOMMENDED_TTS_OPTIONS = {
     CONF_PROMPT: "",
     CONF_CHAT_MODEL: "gpt-4o-mini-tts",
+}
+
+# See https://developers.openai.com/api/docs/guides/realtime-conversations#voice-options
+LIVE_VOICES = (
+    "alloy",
+    "ash",
+    "ballad",
+    "cedar",
+    "coral",
+    "echo",
+    "marin",
+    "sage",
+    "shimmer",
+    "verse",
+)
+RECOMMENDED_LIVE_MODEL = "gpt-realtime-2.1"
+RECOMMENDED_LIVE_VOICE = "marin"
+RECOMMENDED_LIVE_OPTIONS = {
+    CONF_LLM_HASS_API: [llm.LLM_API_ASSIST],
+    CONF_PROMPT: llm.DEFAULT_INSTRUCTIONS_PROMPT,
+    CONF_VOICE: RECOMMENDED_LIVE_VOICE,
 }
 
 UNSUPPORTED_FLEX_SERVICE_TIERS_MODELS: list[str] = [
