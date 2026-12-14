@@ -52,6 +52,9 @@ LIVE_START_MESSAGE_PROMPT = (
     "say nothing else:\n{message}"
 )
 
+# Input that gives the model a notice of the session
+LIVE_NOTICE_PROMPT = "Notice, not said by the user: {notice}"
+
 # Google recommends chunks of 20 to 40 ms; the pipeline sends 10 ms
 MS_PER_AUDIO_CHUNK = 40
 
@@ -645,6 +648,9 @@ class _LiveSession:
         input_ended = self._hass.async_create_task(
             self._input_ended.wait(), "google_generative_ai_live_input_ended"
         )
+        notifier = self._hass.async_create_task(
+            self._async_send_notices(connection), "google_generative_ai_live_notices"
+        )
         try:
             await asyncio.wait(
                 (receiver, input_ended), return_when=asyncio.FIRST_COMPLETED
@@ -666,9 +672,9 @@ class _LiveSession:
                 if not self._input_ended.is_set():
                     raise HomeAssistantError(ERROR_GETTING_RESPONSE)
         finally:
-            for task in (sender, receiver, input_ended):
+            for task in (sender, receiver, input_ended, notifier):
                 task.cancel()
-            for task in (sender, receiver):
+            for task in (sender, receiver, notifier):
                 with suppress(asyncio.CancelledError, APIError, WebSocketException):
                     await task
             await self._async_add_transcripts()
@@ -697,6 +703,19 @@ class _LiveSession:
                     del buffer[:bytes_per_chunk]
         finally:
             self._input_ended.set()
+
+    async def _async_send_notices(self, connection: AsyncSession) -> None:
+        """Send the notices of the session to the model."""
+        if self._session.notices is None:
+            return
+        async for notice in self._session.notices:
+            await connection.send_client_content(
+                turns=Content(
+                    role="user",
+                    parts=[Part(text=LIVE_NOTICE_PROMPT.format(notice=notice))],
+                ),
+                turn_complete=True,
+            )
 
     async def _async_receive(self, connection: AsyncSession) -> None:
         """Handle the messages of the model until the connection closes."""

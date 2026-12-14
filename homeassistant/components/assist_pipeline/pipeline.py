@@ -192,9 +192,10 @@ def _async_conversation_entity_handles_audio(
 ) -> bool:
     """Return whether the conversation entity hears and speaks itself."""
     return (
-        (agent_info := conversation.async_get_agent_info(hass, entity_id)) is not None
-        and agent_info.supports_audio_input
-        and agent_info.supports_audio_output
+        agent_info := conversation.async_get_agent_info(hass, entity_id)
+    ) is not None and (
+        agent_info.supports_live
+        or (agent_info.supports_audio_input and agent_info.supports_audio_output)
     )
 
 

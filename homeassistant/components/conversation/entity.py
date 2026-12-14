@@ -67,6 +67,10 @@ class ConversationEntity(RestoreEntity):
             ) as chat_session,
             async_get_chat_log(self.hass, chat_session) as chat_log,
         ):
+            # The extra prompt and the tools of an earlier session of this
+            # conversation are not for this session
+            chat_log.extra_system_prompt = None
+            chat_log.llm_api = None
             await self.async_handle_live_session(session, chat_log)
 
     @property
