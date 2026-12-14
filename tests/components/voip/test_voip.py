@@ -223,6 +223,49 @@ async def test_conversation_entity_handles_audio(
     assert isinstance(protocol, PreRecordMessageProtocol) is not accepted
 
 
+async def test_live_only_conversation_entity(
+    hass: HomeAssistant,
+    voip_devices: VoIPDevices,
+    voip_device: VoIPDevice,
+    call_info: CallInfo,
+    satellite: VoipAssistSatellite,
+) -> None:
+    """Test a call with a conversation entity that only supports live sessions."""
+    pipeline = assist_pipeline.Pipeline(
+        conversation_engine="conversation.live_agent",
+        conversation_language="en",
+        language="en",
+        name="test",
+        stt_engine=None,
+        stt_language=None,
+        tts_engine=None,
+        tts_language=None,
+        tts_voice=None,
+        wake_word_entity=None,
+        wake_word_id=None,
+        id="conversation.live_agent",
+    )
+
+    with (
+        patch(
+            "homeassistant.components.voip.voip.async_get_pipeline",
+            return_value=pipeline,
+        ),
+        patch(
+            "homeassistant.components.assist_pipeline.pipeline.conversation.async_get_agent_info",
+            return_value=conversation.AgentInfo(
+                id="conversation.live_agent",
+                name="Live Agent",
+                supports_streaming=True,
+                supports_live=True,
+            ),
+        ),
+    ):
+        protocol = make_protocol(hass, voip_devices, call_info)
+
+    assert protocol == satellite
+
+
 async def test_pipeline(
     hass: HomeAssistant,
     voip_devices: VoIPDevices,
