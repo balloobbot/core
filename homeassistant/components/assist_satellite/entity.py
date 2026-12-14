@@ -63,15 +63,14 @@ LIVE_SINGLE_COMMAND_PROMPT = (
     "the user does not say goodbye, and you do not say goodbye. "
     "Do not wait for a follow-up, and do not ask if there is something else. "
     "Keep the session open only when you need an answer from the user to do the "
-    "command, for example when you must ask which device the user means. "
-    "If you hear no command, call the hang_up tool."
+    "command, for example when you must ask which device the user means."
 )
 
 # System message for the conversation entity when the user says nothing at the start of
 # a live session that is for one command
 LIVE_LISTENING_MESSAGE = (
-    "The user started the session and did not speak yet. Say only this, word "
-    "for word, to show that you listen: Hmm?"
+    'The user did not speak yet. Say only the word "Hmm?" to show that you '
+    "listen. Do not call a tool. Then wait for the user."
 )
 
 
