@@ -2,7 +2,7 @@
 
 import asyncio
 from collections.abc import AsyncGenerator, AsyncIterable, Callable
-from contextlib import suppress
+from contextlib import aclosing, suppress
 import logging
 from typing import TYPE_CHECKING
 
@@ -13,7 +13,7 @@ from homeassistant.helpers import chat_session
 from .agent_pipeline import _async_stream_until_stopped
 from .audio_enhancer import EnhancedAudioChunk
 from .audio_input import AudioInput, validate_audio_input
-from .const import SAMPLE_CHANNELS, SAMPLE_RATE, SAMPLE_WIDTH
+from .const import MS_PER_CHUNK, SAMPLE_CHANNELS, SAMPLE_RATE, SAMPLE_WIDTH
 from .controller import PipelineController
 from .conversation_helpers import convert_intent_errors, intent_input_language
 from .error import PipelineRunValidationError
@@ -29,6 +29,7 @@ _LOGGER = logging.getLogger(__name__)
 
 END_REASON_HANG_UP = "hang_up"
 END_REASON_CLOSED = "closed"
+END_REASON_SILENCE = "silence"
 END_REASON_ERROR = "error"
 
 _OUTPUT_CHUNK_MS = 20
@@ -39,6 +40,19 @@ _OUTPUT_LOOKAHEAD = 0.1
 _OUTPUT_MAX_QUEUED_SECONDS = 120
 # Seconds that the last speech can take longer than its length to be sent
 _OUTPUT_DRAIN_MARGIN = 2
+
+# Seconds without speech after which the entity gets a notice
+_SILENCE_NOTICE_SECONDS = 15
+# Seconds without speech after the notice, after which the session ends
+_SILENCE_CLOSE_SECONDS = 15
+_SILENCE_NOTICE = (
+    f"Nobody spoke for {_SILENCE_NOTICE_SECONDS} seconds. Ask if the user is "
+    "still there, or say goodbye and end the call."
+)
+_SPEECH_THRESHOLD = 0.5
+# Seconds of speech of the user that end a silence
+_SPEECH_SECONDS = 0.5
+_CHUNK_SECONDS = MS_PER_CHUNK / 1000
 
 
 class _PacedAudioOutput:
@@ -101,6 +115,11 @@ class _PacedAudioOutput:
         self._empty.set()
         return dropped
 
+    @property
+    def speaking(self) -> bool:
+        """Return if speech is queued."""
+        return bool(self._queue)
+
     @callback
     def async_hang_up(self) -> None:
         """End the session. The queued speech is still sent."""
@@ -161,10 +180,14 @@ class _LiveSessionProcessor:
         self.host = host
         self.response_audio: LiveAudioStream | None = None
         self._agent_id: str | None = None
-        self._audio_input = AudioInput(host, find_command_end=False)
+        self._audio_input = AudioInput(host, find_command_end=False, score_speech=True)
         self._output: _PacedAudioOutput | None = None
         self._hung_up = asyncio.Event()
         self._user_closed = False
+        self._notices: asyncio.Queue[str | None] = asyncio.Queue()
+        self._silence_seconds = 0.0
+        self._speech_seconds = 0.0
+        self._silence_noticed = False
         self._close_timeout: asyncio.Timeout | None = None
 
     @property
@@ -245,6 +268,7 @@ class _LiveSessionProcessor:
             audio_output=self._output,
             start_message=self.host.live_start_message,
             extra_system_prompt=request.conversation_extra_system_prompt,
+            notices=self._async_notices(),
         )
 
         @callback
@@ -298,12 +322,20 @@ class _LiveSessionProcessor:
         self, audio_stream: AsyncIterable[EnhancedAudioChunk]
     ) -> AsyncGenerator[bytes]:
         """Yield the audio of the user until the session must end."""
-        async for chunk in _async_stream_until_stopped(audio_stream, self._hung_up):
-            self.host.capture_audio(chunk.audio)
-            yield chunk.audio
+        async with aclosing(
+            _async_stream_until_stopped(audio_stream, self._hung_up)
+        ) as stream:
+            async for chunk in stream:
+                self.host.capture_audio(chunk.audio)
+                yield chunk.audio
+                if self._async_silence_limit_reached(chunk):
+                    _LOGGER.debug("Ending the live session after silence")
+                    self.host.end_reason = END_REASON_SILENCE
+                    break
+        self._notices.put_nowait(None)
         if self._hung_up.is_set():
             return
-        # The user closed the session. Nobody hears the speech that is left.
+        # The session is closed. Nobody hears the speech that is left.
         self._user_closed = True
         if self._output is not None:
             self._output.async_clear()
@@ -313,6 +345,36 @@ class _LiveSessionProcessor:
                 asyncio.get_running_loop().time()
                 + conversation.LIVE_SESSION_CLOSE_TIMEOUT
             )
+
+    @callback
+    def _async_silence_limit_reached(self, chunk: EnhancedAudioChunk) -> bool:
+        """Count the silence and send a notice. Return if the session must end."""
+        if TYPE_CHECKING:
+            assert self._output is not None
+        if self._output.speaking:
+            self._silence_seconds = 0.0
+            self._speech_seconds = 0.0
+            return False
+        if (chunk.speech_probability or 0.0) > _SPEECH_THRESHOLD:
+            self._speech_seconds += _CHUNK_SECONDS
+            if self._speech_seconds >= _SPEECH_SECONDS:
+                self._silence_seconds = 0.0
+                self._silence_noticed = False
+            return False
+        self._silence_seconds += _CHUNK_SECONDS
+        if self._silence_noticed:
+            return self._silence_seconds >= _SILENCE_CLOSE_SECONDS
+        if self._silence_seconds >= _SILENCE_NOTICE_SECONDS:
+            self._silence_noticed = True
+            self._silence_seconds = 0.0
+            self._speech_seconds = 0.0
+            self._notices.put_nowait(_SILENCE_NOTICE)
+        return False
+
+    async def _async_notices(self) -> AsyncGenerator[str]:
+        """Yield the notices for the entity until the audio of the user ends."""
+        while (notice := await self._notices.get()) is not None:
+            yield notice
 
     @callback
     def _async_hang_up(self) -> None:

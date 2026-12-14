@@ -2,6 +2,7 @@
 
 import asyncio
 from collections.abc import AsyncGenerator
+from typing import Any
 from unittest.mock import patch
 
 import pytest
@@ -9,6 +10,9 @@ from pytest_homeassistant.typing import ClientSessionGenerator, WebSocketGenerat
 
 from homeassistant.components import assist_pipeline, conversation, stt, tts
 from homeassistant.components.assist_pipeline import PipelineEventType
+from homeassistant.components.assist_pipeline.pipeline import (
+    async_get_conversation_entity_pipelines,
+)
 from homeassistant.core import Context, HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import llm
@@ -46,6 +50,7 @@ async def _async_run_live(
     audio: AsyncGenerator[bytes],
     events: list[assist_pipeline.PipelineEvent],
     live_start_message: str | None = None,
+    **kwargs: Any,
 ) -> bytes:
     """Hold a live session and return the audio that a satellite hears."""
     heard = bytearray()
@@ -75,6 +80,7 @@ async def _async_run_live(
         tts_audio_output="wav",
         live=True,
         live_start_message=live_start_message,
+        **kwargs,
     )
     if listener is not None:
         async with asyncio.timeout(5):
@@ -285,6 +291,152 @@ async def test_live_session_user_closes(
     assert "Error" not in str(chat_logs[0].content)
 
 
+@pytest.mark.parametrize(
+    ("speech_chunks", "expected_notices", "expected_chunks"),
+    [
+        # Notice after 5 chunks of silence, end after 5 more
+        ((), 1, 10),
+        # The user speaks after the notice: a new notice comes first
+        ((5, 6), 2, 17),
+        # Speech that is too short does not end the silence
+        ((5,), 1, 11),
+    ],
+)
+async def test_live_session_silence(
+    hass: HomeAssistant,
+    live_agent: MockAudioConversationEntity,
+    speech_chunks: tuple[int, ...],
+    expected_notices: int,
+    expected_chunks: int,
+) -> None:
+    """Test the entity gets a notice after silence, and then the session ends."""
+    notices: list[str] = []
+    chunks = 0
+
+    async def audio() -> AsyncGenerator[bytes]:
+        while True:
+            yield make_10ms_chunk(b"")
+            await asyncio.sleep(0)
+
+    async def handler(
+        session: conversation.LiveSession, chat_log: conversation.ChatLog
+    ) -> None:
+        nonlocal chunks
+        assert session.notices is not None
+
+        async def read_notices() -> None:
+            notices.extend([notice async for notice in session.notices])
+
+        reader = hass.async_create_task(read_notices())
+        async for _ in session.audio_input:
+            chunks += 1
+        # The notices end with the audio of the user
+        await reader
+        assert not session.audio_output.hung_up
+
+    live_agent.live_session_handler = handler
+    events: list[assist_pipeline.PipelineEvent] = []
+    scored = 0
+
+    def score(audio: bytes) -> float:
+        nonlocal scored
+        scored += 1
+        return 1.0 if scored - 1 in speech_chunks else 0.0
+
+    with (
+        patch(
+            "homeassistant.components.assist_pipeline.audio_enhancer.MicroVad"
+        ) as mock_micro_vad,
+        patch.multiple(
+            "homeassistant.components.assist_pipeline.live_session",
+            _SILENCE_NOTICE_SECONDS=0.05,
+            _SILENCE_CLOSE_SECONDS=0.05,
+            _SPEECH_SECONDS=0.02,
+        ),
+    ):
+        mock_micro_vad.return_value.Process10ms.side_effect = score
+        async with asyncio.timeout(5):
+            await _async_run_live(hass, audio(), events)
+
+    assert len(notices) == expected_notices
+    assert notices[0].startswith("Nobody spoke for 15 seconds.")
+    assert chunks == expected_chunks
+    assert events[-1].data == {"reason": "silence"}
+
+
+async def test_live_session_no_silence_while_entity_speaks(
+    hass: HomeAssistant, live_agent: MockAudioConversationEntity
+) -> None:
+    """Test the time that the entity speaks is not silence."""
+    notices: list[str] = []
+
+    async def audio() -> AsyncGenerator[bytes]:
+        for _ in range(30):
+            yield make_10ms_chunk(b"")
+
+    async def handler(
+        session: conversation.LiveSession, chat_log: conversation.ChatLog
+    ) -> None:
+        assert session.notices is not None
+        session.audio_output.async_start(OUTPUT_FORMAT)
+        # 2 seconds: it still plays when the audio of the user ends
+        session.audio_output.async_write(b"\x01\x02" * 32000)
+        async for _ in session.audio_input:
+            pass
+        notices.extend([notice async for notice in session.notices])
+
+    live_agent.live_session_handler = handler
+    events: list[assist_pipeline.PipelineEvent] = []
+
+    with patch.multiple(
+        "homeassistant.components.assist_pipeline.live_session",
+        _SILENCE_NOTICE_SECONDS=0.05,
+        _SILENCE_CLOSE_SECONDS=0.05,
+    ):
+        async with asyncio.timeout(5):
+            await _async_run_live(hass, audio(), events)
+
+    assert notices == []
+    assert events[-1].data == {"reason": "closed"}
+
+
+async def test_live_session_extra_system_prompt(
+    hass: HomeAssistant, live_agent: MockAudioConversationEntity
+) -> None:
+    """Test the extra prompt of a session is not kept for the next session."""
+    prompts: list[str] = []
+
+    async def handler(
+        session: conversation.LiveSession, chat_log: conversation.ChatLog
+    ) -> None:
+        await chat_log.async_provide_llm_data(
+            session.as_llm_context("test"),
+            [session.get_llm_api(hass)],
+            None,
+            session.extra_system_prompt,
+        )
+        prompts.append(chat_log.content[0].content)
+
+    live_agent.live_session_handler = handler
+
+    for extra_system_prompt in ("Hang up after one command.", None):
+
+        async def audio() -> AsyncGenerator[bytes]:
+            yield make_10ms_chunk(b"part1")
+
+        await _async_run_live(
+            hass,
+            audio(),
+            [],
+            conversation_id="mock-conversation-id",
+            conversation_extra_system_prompt=extra_system_prompt,
+        )
+
+    assert "Hang up after one command." in prompts[0]
+    assert "Hang up after one command." not in prompts[1]
+    assert "live voice call" in prompts[1]
+
+
 async def test_live_session_error(
     hass: HomeAssistant, live_agent: MockAudioConversationEntity
 ) -> None:
@@ -393,6 +545,23 @@ async def test_pipeline_supports_live(
     assert not assist_pipeline.async_pipeline_supports_live(
         hass, "conversation.not_there"
     )
+
+
+@pytest.mark.usefixtures("init_audio_agent")
+async def test_pipeline_of_live_only_entity(
+    hass: HomeAssistant, mock_audio_agent: MockAudioConversationEntity
+) -> None:
+    """Test that an entity that only supports live sessions has a pipeline."""
+    mock_audio_agent._attr_supported_features = (
+        conversation.ConversationEntityFeature.LIVE
+    )
+
+    pipelines = async_get_conversation_entity_pipelines(hass)
+
+    assert [pipeline.id for pipeline in pipelines] == [AUDIO_AGENT_ID]
+    assert pipelines[0].stt_engine is None
+    assert pipelines[0].tts_engine is None
+    assert assist_pipeline.async_pipeline_supports_live(hass, AUDIO_AGENT_ID)
 
 
 async def test_live_session_websocket(

@@ -20,6 +20,7 @@ from homeassistant.components.assist_pipeline import (
     Pipeline,
     PipelineNotFound,
     async_get_pipeline,
+    async_pipeline_supports_live,
     select as pipeline_select,
 )
 from homeassistant.const import __version__
@@ -37,6 +38,10 @@ _LOGGER = logging.getLogger(__name__)
 def _pipeline_handles_audio(hass: HomeAssistant, pipeline: Pipeline) -> bool:
     """Return whether the pipeline can hear the caller and speak a response."""
     if pipeline.stt_engine is not None and pipeline.tts_engine is not None:
+        return True
+
+    # A call is then one live session
+    if async_pipeline_supports_live(hass, pipeline.id):
         return True
 
     # A conversation entity that hears and speaks itself runs without engines,

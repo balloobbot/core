@@ -719,3 +719,53 @@ async def test_live_session_end(
         task.cancel()
         with suppress(asyncio.CancelledError):
             await task
+
+
+@pytest.mark.usefixtures("mock_init_live_component", "mock_live_connect")
+async def test_live_session_notice(
+    hass: HomeAssistant, mock_live_session: MockLiveSession
+) -> None:
+    """Test that a live session gives a notice to the model."""
+    input_ended = asyncio.Event()
+
+    async def audio() -> AsyncGenerator[bytes]:
+        yield bytes(320)
+        await input_ended.wait()
+
+    async def notices() -> AsyncGenerator[str]:
+        yield "Nobody spoke."
+        await input_ended.wait()
+
+    session = conversation.LiveSession(
+        context=Context(),
+        conversation_id=None,
+        device_id=None,
+        satellite_id=None,
+        language="en",
+        agent_id=AGENT_ID,
+        input_format=INPUT_FORMAT,
+        audio_input=audio(),
+        audio_output=Mock(hung_up=False),
+        notices=notices(),
+    )
+
+    with (
+        chat_session.async_get_chat_session(
+            hass, context=session.context
+        ) as session_of_chat,
+        conversation.async_get_chat_log(hass, session_of_chat),
+    ):
+        task = hass.async_create_task(conversation.async_converse_live(hass, session))
+        while not mock_live_session.send_client_content.called:
+            await asyncio.sleep(0)
+        input_ended.set()
+        async with asyncio.timeout(1):
+            await task
+
+    mock_live_session.send_client_content.assert_awaited_once_with(
+        turns=Content(
+            role="user",
+            parts=[Part(text="Notice, not said by the user: Nobody spoke.")],
+        ),
+        turn_complete=True,
+    )
