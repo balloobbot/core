@@ -93,10 +93,12 @@ class _PacedAudioOutput:
         self._empty.clear()
 
     @callback
-    def async_clear(self) -> None:
-        """Drop the queued speech."""
+    def async_clear(self) -> int:
+        """Drop the queued speech. Return the number of bytes dropped."""
+        dropped = len(self._queue)
         self._queue.clear()
         self._empty.set()
+        return dropped
 
     @callback
     def async_hang_up(self) -> None:
@@ -160,6 +162,8 @@ class _LiveSessionProcessor:
         self._audio_input = AudioInput(host, find_command_end=False)
         self._output: _PacedAudioOutput | None = None
         self._hung_up = asyncio.Event()
+        self._user_closed = False
+        self._close_timeout: asyncio.Timeout | None = None
 
     @property
     def supports_streaming_response(self) -> bool | None:
@@ -265,11 +269,24 @@ class _LiveSessionProcessor:
                     chat_log_delta_listener=chat_log_delta_listener,
                 ),
             ):
-                await conversation.async_converse_live(self.host.hass, session)
+                try:
+                    async with asyncio.timeout(None) as close_timeout:
+                        self._close_timeout = close_timeout
+                        await conversation.async_converse_live(self.host.hass, session)
+                except TimeoutError:
+                    if not close_timeout.expired():
+                        raise
+                    _LOGGER.debug(
+                        "Conversation entity %s did not return after the user "
+                        "closed the live session",
+                        self._agent_id,
+                    )
         except Exception:
             self.host.end_reason = END_REASON_ERROR
             raise
 
+        if self._user_closed:
+            return
         # The run ends after the last speech was sent
         await self._output.async_drain()
         if self._hung_up.is_set():
@@ -282,6 +299,18 @@ class _LiveSessionProcessor:
         async for chunk in _async_stream_until_stopped(audio_stream, self._hung_up):
             self.host.capture_audio(chunk.audio)
             yield chunk.audio
+        if self._hung_up.is_set():
+            return
+        # The user closed the session. Nobody hears the speech that is left.
+        self._user_closed = True
+        if self._output is not None:
+            self._output.async_clear()
+            self._output.async_finish()
+        if self._close_timeout is not None:
+            self._close_timeout.reschedule(
+                asyncio.get_running_loop().time()
+                + conversation.LIVE_SESSION_CLOSE_TIMEOUT
+            )
 
     @callback
     def _async_hang_up(self) -> None:

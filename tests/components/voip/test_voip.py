@@ -1392,7 +1392,7 @@ async def test_start_live_session(
     """Test a live session in a call that Home Assistant places."""
     assert (
         satellite.supported_features
-        & assist_satellite.AssistSatelliteEntityFeature.START_LIVE_SESSION
+        & assist_satellite.AssistSatelliteEntityFeature.LIVE_SESSION
     )
 
     # Protocol has already been mocked, but "outgoing_call" is not async
@@ -1476,3 +1476,47 @@ async def test_live_session_incoming_call(
     assert len(runs) == 1
     assert runs[0]["live"] is True
     assert runs[0]["live_start_message"] == "Hello, how can I help?"
+
+
+async def test_live_session_caller_hangs_up(
+    hass: HomeAssistant,
+    satellite: VoipAssistSatellite,
+) -> None:
+    """Test that the audio of a live session ends when the caller hangs up."""
+    received: list[bytes] = []
+    run_started = asyncio.Event()
+    run_done = asyncio.Event()
+
+    async def async_pipeline_from_audio_stream(*args: Any, **kwargs: Any) -> None:
+        async for chunk in kwargs["stt_stream"]:
+            received.append(chunk)
+            run_started.set()
+        kwargs["event_callback"](
+            assist_pipeline.PipelineEvent(
+                type=assist_pipeline.PipelineEventType.RUN_END,
+                data={"reason": "closed"},
+            )
+        )
+        run_done.set()
+
+    with (
+        patch(
+            "homeassistant.components.voip.assist_satellite.async_pipeline_supports_live",
+            return_value=True,
+        ),
+        patch(
+            "homeassistant.components.assist_satellite.entity.async_pipeline_from_audio_stream",
+            new=async_pipeline_from_audio_stream,
+        ),
+    ):
+        satellite.connection_made(Mock())
+        satellite.on_chunk(bytes(_ONE_SECOND))
+        async with asyncio.timeout(2):
+            await run_started.wait()
+            satellite.disconnect()
+            # The run is not cancelled: it ends by itself
+            await run_done.wait()
+        await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert received == [bytes(_ONE_SECOND)]
+    assert satellite._run_pipeline_task is None
