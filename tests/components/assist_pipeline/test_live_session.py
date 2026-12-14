@@ -291,25 +291,35 @@ async def test_live_session_user_closes(
     assert "Error" not in str(chat_logs[0].content)
 
 
+SILENCE_NOTICE = (
+    "Nobody spoke for 7 seconds. Ask if the user is still there, or say goodbye "
+    "and end the call."
+)
+
+
 @pytest.mark.parametrize(
-    ("silence_notice", "speech_chunks", "expected_notices", "expected_chunks"),
+    ("listening_notice", "speech_chunks", "expected_notices", "expected_chunks"),
     [
         # Notice after 5 chunks of silence, end after 5 more
-        (True, (), 1, 10),
+        (None, (), [SILENCE_NOTICE], 10),
         # The user speaks after the notice: a new notice comes first
-        (True, (5, 6), 2, 17),
+        (None, (5, 6), [SILENCE_NOTICE, SILENCE_NOTICE], 17),
         # Speech that is too short does not end the silence
-        (True, (5,), 1, 11),
-        # Without a notice, the session ends at the same time
-        (False, (), 0, 10),
+        (None, (5,), [SILENCE_NOTICE], 11),
+        # The listening notice comes after 2 chunks of silence at the start
+        ("Say hmm", (), ["Say hmm"], 7),
+        # The user answers the listening notice, and is silent later
+        ("Say hmm", (2, 3), ["Say hmm", SILENCE_NOTICE], 14),
+        # No listening notice after the user spoke
+        ("Say hmm", (0, 1), [SILENCE_NOTICE], 12),
     ],
 )
 async def test_live_session_silence(
     hass: HomeAssistant,
     live_agent: MockAudioConversationEntity,
-    silence_notice: bool,
+    listening_notice: str | None,
     speech_chunks: tuple[int, ...],
-    expected_notices: int,
+    expected_notices: list[str],
     expected_chunks: int,
 ) -> None:
     """Test the entity gets a notice after silence, and then the session ends."""
@@ -352,6 +362,7 @@ async def test_live_session_silence(
         ) as mock_micro_vad,
         patch.multiple(
             "homeassistant.components.assist_pipeline.live_session",
+            _LISTENING_NOTICE_SECONDS=0.02,
             _SILENCE_NOTICE_SECONDS=0.05,
             _SILENCE_CLOSE_SECONDS=0.05,
             _SPEECH_SECONDS=0.02,
@@ -360,17 +371,10 @@ async def test_live_session_silence(
         mock_micro_vad.return_value.Process10ms.side_effect = score
         async with asyncio.timeout(5):
             await _async_run_live(
-                hass, audio(), events, live_silence_notice=silence_notice
+                hass, audio(), events, live_listening_notice=listening_notice
             )
 
-    assert (
-        notices
-        == [
-            "Nobody spoke for 7 seconds. Ask if the user is still there, or say "
-            "goodbye and end the call."
-        ]
-        * expected_notices
-    )
+    assert notices == expected_notices
     assert chunks == expected_chunks
     assert events[-1].data == {"reason": "silence"}
 

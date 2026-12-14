@@ -530,15 +530,12 @@ class AssistSatelliteEntity(entity.Entity):
         wake_word_audio_ms: int | None = None,
         live: bool = False,
         live_start_message: str | None = None,
-        live_silence_notice: bool = True,
     ) -> None:
         """Triggers an Assist pipeline in Home Assistant from a satellite.
 
         A live run is one session: audio_stream and the response audio stay
         open until the conversation entity hangs up or the stream ends. With
         live_start_message, the conversation entity says that message first.
-        Without live_silence_notice, the run ends after silence without a
-        question to the user.
 
         silence_seconds in audio_settings is always taken from the satellite's
         VAD sensitivity.
@@ -635,7 +632,6 @@ class AssistSatelliteEntity(entity.Entity):
                         conversation_extra_system_prompt=extra_system_prompt,
                         live=live,
                         live_start_message=live_start_message,
-                        live_silence_notice=live_silence_notice,
                     ),
                     f"{self.entity_id}_pipeline",
                 )
