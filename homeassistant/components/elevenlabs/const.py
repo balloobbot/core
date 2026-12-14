@@ -1,6 +1,8 @@
 """Constants for the ElevenLabs text-to-speech integration."""
 
 CONF_VOICE = "voice"
+CONF_AGENT_ID = "agent_id"
+CONF_LLM = "llm"
 CONF_CONFIGURE_VOICE = "configure_voice"
 CONF_STABILITY = "stability"
 CONF_SIMILARITY = "similarity"
@@ -10,6 +12,16 @@ CONF_STYLE = "style"
 CONF_USE_SPEAKER_BOOST = "use_speaker_boost"
 DOMAIN = "elevenlabs"
 
+TOOLS_STORAGE_VERSION = 1
+
+
+def tools_storage_key(entry_id: str) -> str:
+    """Return the storage key for the client tools of a config entry."""
+    return f"{DOMAIN}.{entry_id}.tools"
+
+
+# The LLM that ElevenLabs gives a new agent did not call the tool to hang up
+DEFAULT_LLM = "gemini-3.5-flash"
 DEFAULT_TTS_MODEL = "eleven_multilingual_v2"
 DEFAULT_STABILITY = 0.5
 DEFAULT_SIMILARITY = 0.75

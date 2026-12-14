@@ -18,12 +18,14 @@ from homeassistant.exceptions import (
     ConfigEntryNotReady,
 )
 from homeassistant.helpers.httpx_client import get_async_client
+from homeassistant.helpers.storage import Store
 
-from .const import CONF_STT_MODEL
+from .const import CONF_STT_MODEL, TOOLS_STORAGE_VERSION, tools_storage_key
 
 _LOGGER = logging.getLogger(__name__)
 
 PLATFORMS: list[Platform] = [
+    Platform.CONVERSATION,
     Platform.STT,
     Platform.TTS,
 ]
@@ -97,6 +99,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ElevenLabsConfigEntry) -
 async def async_unload_entry(hass: HomeAssistant, entry: ElevenLabsConfigEntry) -> None:
     """Unload a config entry."""
     await hass.config_entries.async_unload_platforms_or_raise(entry, PLATFORMS)
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ElevenLabsConfigEntry) -> None:
+    """Remove the stored client tools of a config entry."""
+    await Store[dict[str, dict[str, str]]](
+        hass, TOOLS_STORAGE_VERSION, tools_storage_key(entry.entry_id)
+    ).async_remove()
 
 
 async def update_listener(
