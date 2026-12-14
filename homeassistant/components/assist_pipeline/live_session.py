@@ -42,8 +42,9 @@ _OUTPUT_MAX_QUEUED_SECONDS = 120
 _OUTPUT_DRAIN_MARGIN = 2
 
 # Seconds without speech after which the entity gets a notice
-_SILENCE_NOTICE_SECONDS = 15
-# Seconds without speech after the notice, after which the session ends
+_SILENCE_NOTICE_SECONDS = 7
+# Seconds without speech after the notice, or without a notice, after which
+# the session ends
 _SILENCE_CLOSE_SECONDS = 15
 _SILENCE_NOTICE = (
     f"Nobody spoke for {_SILENCE_NOTICE_SECONDS} seconds. Ask if the user is "
@@ -362,7 +363,7 @@ class _LiveSessionProcessor:
                 self._silence_noticed = False
             return False
         self._silence_seconds += _CHUNK_SECONDS
-        if self._silence_noticed:
+        if self._silence_noticed or not self.host.live_silence_notice:
             return self._silence_seconds >= _SILENCE_CLOSE_SECONDS
         if self._silence_seconds >= _SILENCE_NOTICE_SECONDS:
             self._silence_noticed = True
