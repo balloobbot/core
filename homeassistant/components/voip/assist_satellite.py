@@ -513,7 +513,7 @@ class VoipAssistSatellite(VoIPEntity, AssistSatelliteEntity, RtpDatagramProtocol
             if self._pipeline_had_error:
                 self._pipeline_had_error = False
                 await self._play_tone(Tones.ERROR)
-            elif self._live_end_reason == "hang_up":
+            elif self._live_end_reason in ("hang_up", "silence"):
                 await self._async_hang_up()
         except asyncio.CancelledError:
             _LOGGER.debug("Live session cancelled")
