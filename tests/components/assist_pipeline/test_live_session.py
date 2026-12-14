@@ -171,7 +171,9 @@ async def test_live_session_hang_up_without_tool(
         stream = aiter(session.audio_input)
         await anext(stream)
         session.audio_output.async_write(speech)
+        assert not session.audio_output.hung_up
         session.audio_output.async_hang_up()
+        assert session.audio_output.hung_up
         more_audio.set()
         assert [chunk async for chunk in stream] == []
 
