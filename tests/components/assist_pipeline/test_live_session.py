@@ -2,6 +2,7 @@
 
 import asyncio
 from collections.abc import AsyncGenerator
+from typing import Any
 from unittest.mock import patch
 
 import pytest
@@ -49,6 +50,7 @@ async def _async_run_live(
     audio: AsyncGenerator[bytes],
     events: list[assist_pipeline.PipelineEvent],
     live_start_message: str | None = None,
+    **kwargs: Any,
 ) -> bytes:
     """Hold a live session and return the audio that a satellite hears."""
     heard = bytearray()
@@ -78,6 +80,7 @@ async def _async_run_live(
         tts_audio_output="wav",
         live=True,
         live_start_message=live_start_message,
+        **kwargs,
     )
     if listener is not None:
         async with asyncio.timeout(5):
@@ -286,6 +289,43 @@ async def test_live_session_user_closes(
     assert heard.count(b"\x01\x02") < 16000 // 2
     assert events[-1].data == {"reason": "closed"}
     assert "Error" not in str(chat_logs[0].content)
+
+
+async def test_live_session_extra_system_prompt(
+    hass: HomeAssistant, live_agent: MockAudioConversationEntity
+) -> None:
+    """Test the extra prompt of a session is not kept for the next session."""
+    prompts: list[str] = []
+
+    async def handler(
+        session: conversation.LiveSession, chat_log: conversation.ChatLog
+    ) -> None:
+        await chat_log.async_provide_llm_data(
+            session.as_llm_context("test"),
+            [session.get_llm_api(hass)],
+            None,
+            session.extra_system_prompt,
+        )
+        prompts.append(chat_log.content[0].content)
+
+    live_agent.live_session_handler = handler
+
+    for extra_system_prompt in ("Hang up after one command.", None):
+
+        async def audio() -> AsyncGenerator[bytes]:
+            yield make_10ms_chunk(b"part1")
+
+        await _async_run_live(
+            hass,
+            audio(),
+            [],
+            conversation_id="mock-conversation-id",
+            conversation_extra_system_prompt=extra_system_prompt,
+        )
+
+    assert "Hang up after one command." in prompts[0]
+    assert "Hang up after one command." not in prompts[1]
+    assert "live voice call" in prompts[1]
 
 
 async def test_live_session_error(
