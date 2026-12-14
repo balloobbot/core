@@ -401,6 +401,9 @@ class _LiveSessionProcessor:
             self._silence_message_sent = True
             self._listening_message_sent = listening_message is not None
             self._silence_ms = 0
+            _LOGGER.debug(
+                "Sending a system message after %s seconds of silence", seconds
+            )
             self._system_messages.put_nowait(message)
         return False
 
