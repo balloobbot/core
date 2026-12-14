@@ -292,19 +292,22 @@ async def test_live_session_user_closes(
 
 
 @pytest.mark.parametrize(
-    ("speech_chunks", "expected_notices", "expected_chunks"),
+    ("silence_notice", "speech_chunks", "expected_notices", "expected_chunks"),
     [
         # Notice after 5 chunks of silence, end after 5 more
-        ((), 1, 10),
+        (True, (), 1, 10),
         # The user speaks after the notice: a new notice comes first
-        ((5, 6), 2, 17),
+        (True, (5, 6), 2, 17),
         # Speech that is too short does not end the silence
-        ((5,), 1, 11),
+        (True, (5,), 1, 11),
+        # Without a notice, the session ends after 5 chunks of silence
+        (False, (), 0, 5),
     ],
 )
 async def test_live_session_silence(
     hass: HomeAssistant,
     live_agent: MockAudioConversationEntity,
+    silence_notice: bool,
     speech_chunks: tuple[int, ...],
     expected_notices: int,
     expected_chunks: int,
@@ -356,10 +359,18 @@ async def test_live_session_silence(
     ):
         mock_micro_vad.return_value.Process10ms.side_effect = score
         async with asyncio.timeout(5):
-            await _async_run_live(hass, audio(), events)
+            await _async_run_live(
+                hass, audio(), events, live_silence_notice=silence_notice
+            )
 
-    assert len(notices) == expected_notices
-    assert notices[0].startswith("Nobody spoke for 15 seconds.")
+    assert (
+        notices
+        == [
+            "Nobody spoke for 7 seconds. Ask if the user is still there, or say "
+            "goodbye and end the call."
+        ]
+        * expected_notices
+    )
     assert chunks == expected_chunks
     assert events[-1].data == {"reason": "silence"}
 
