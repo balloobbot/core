@@ -140,7 +140,8 @@ async def async_pipeline_from_audio_stream(
     live_start_message, the entity says that message first. The run ends when
     nobody speaks for a time. The entity gets a system message first, so it can
     ask if the user is still there. With live_listening_message, the entity
-    gets that message when nobody speaks in the first seconds of the session.
+    gets that message when nobody speaks in the first seconds of the session,
+    and it gets no other system message about silence.
 
     Raises PipelineNotFound if no pipeline is found.
     """

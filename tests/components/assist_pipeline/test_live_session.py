@@ -308,10 +308,16 @@ SILENCE_MESSAGE = (
         (None, (5,), [SILENCE_MESSAGE], 11),
         # The listening message comes after 2 chunks of silence at the start
         ("Say hmm", (), ["Say hmm"], 7),
-        # The user answers the listening message, and is silent later
-        ("Say hmm", (2, 3), ["Say hmm", SILENCE_MESSAGE], 14),
+        # Short sounds that are far apart do not end the silence
+        (None, (5, 8), [SILENCE_MESSAGE], 12),
+        # The user answers the listening message. No question comes after it.
+        ("Say hmm", (2, 3), ["Say hmm"], 14),
         # No listening message after the user spoke
-        ("Say hmm", (0, 1), [SILENCE_MESSAGE], 12),
+        ("Say hmm", (0, 1), [], 12),
+        # A short sound delays the listening message
+        ("Say hmm", (1,), ["Say hmm"], 9),
+        # No listening message while the user starts to speak
+        ("Say hmm", (1, 3, 4), [], 15),
     ],
 )
 async def test_live_session_silence(
@@ -366,6 +372,7 @@ async def test_live_session_silence(
             _SILENCE_MESSAGE_SECONDS=0.05,
             _SILENCE_CLOSE_SECONDS=0.05,
             _SPEECH_SECONDS=0.02,
+            _SPEECH_GAP_SECONDS=0.02,
         ),
     ):
         mock_micro_vad.return_value.Process10ms.side_effect = score
@@ -377,6 +384,79 @@ async def test_live_session_silence(
     assert messages == expected_messages
     assert chunks == expected_chunks
     assert events[-1].data == {"reason": "silence"}
+
+
+@pytest.mark.parametrize(
+    ("speech_chunks", "expected_content"), [((), []), ((3, 4), ["Hm?"])]
+)
+async def test_live_session_listening_answer_not_kept(
+    hass: HomeAssistant,
+    live_agent: MockAudioConversationEntity,
+    speech_chunks: tuple[int, ...],
+    expected_content: list[str],
+) -> None:
+    """Test the answer to the listening message is kept only when the user spoke."""
+    seen: list[list[str | None]] = []
+
+    async def audio() -> AsyncGenerator[bytes]:
+        while True:
+            yield make_10ms_chunk(b"")
+            await asyncio.sleep(0)
+
+    async def handler(
+        session: conversation.LiveSession, chat_log: conversation.ChatLog
+    ) -> None:
+        assert session.system_messages is not None
+        seen.append([content.content for content in chat_log.content[1:]])
+
+        async def answer_system_messages() -> None:
+            async for _ in session.system_messages:
+                chat_log.async_add_assistant_content_without_tools(
+                    conversation.AssistantContent(
+                        agent_id=AUDIO_AGENT_ID, content="Hm?"
+                    )
+                )
+
+        answers = hass.async_create_task(answer_system_messages())
+        async for _ in session.audio_input:
+            pass
+        await answers
+
+    live_agent.live_session_handler = handler
+    scored = 0
+
+    def score(audio: bytes) -> float:
+        nonlocal scored
+        scored += 1
+        return 1.0 if scored - 1 in speech_chunks else 0.0
+
+    with (
+        patch(
+            "homeassistant.components.assist_pipeline.audio_enhancer.MicroVad"
+        ) as mock_micro_vad,
+        patch.multiple(
+            "homeassistant.components.assist_pipeline.live_session",
+            _LISTENING_MESSAGE_SECONDS=0.02,
+            _SILENCE_MESSAGE_SECONDS=0.05,
+            _SILENCE_CLOSE_SECONDS=0.05,
+            _SPEECH_SECONDS=0.02,
+            _SPEECH_GAP_SECONDS=0.02,
+        ),
+    ):
+        mock_micro_vad.return_value.Process10ms.side_effect = score
+        for _ in range(2):
+            async with asyncio.timeout(5):
+                await _async_run_live(
+                    hass,
+                    audio(),
+                    [],
+                    live_listening_message="Say hmm",
+                    conversation_id="test-conversation",
+                )
+            # The second session has no speech of the user
+            speech_chunks = ()
+
+    assert seen == [[], expected_content]
 
 
 async def test_live_session_no_silence_while_entity_speaks(
