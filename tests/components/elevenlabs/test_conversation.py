@@ -757,6 +757,40 @@ async def test_input_ends(
     assert not audio.hung_up
 
 
+async def test_notice(
+    hass: HomeAssistant,
+    mock_websocket: MockWebSocket,
+    start_session: SessionStarter,
+    chat_log: conversation.ChatLog,
+) -> None:
+    """Test the session gives a notice to the agent and not to the chat log."""
+    audio = MockAudio()
+    input_ended = asyncio.Event()
+
+    async def notices() -> AsyncGenerator[str]:
+        yield "Nobody spoke."
+        await input_ended.wait()
+
+    task = start_session(audio, notices=notices())
+    mock_websocket.agent_start()
+    await _wait_for(lambda: mock_websocket.sent_of_type("user_message"))
+    assert mock_websocket.sent_of_type("user_message") == [
+        {
+            "type": "user_message",
+            "text": "Notice, not said by the user: Nobody spoke.",
+        }
+    ]
+
+    mock_websocket.agent_response("Are you still there?")
+    mock_websocket.agent_response_complete()
+    await _wait_for(lambda: len(chat_log.content) == 2)
+
+    audio.end_input()
+    input_ended.set()
+    await task
+    assert _contents(chat_log) == [("assistant", "Are you still there?")]
+
+
 async def test_input_ends_during_response(
     hass: HomeAssistant,
     mock_websocket: MockWebSocket,

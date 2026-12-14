@@ -45,6 +45,9 @@ PARALLEL_UPDATES = 0
 
 ERROR_GETTING_RESPONSE = "Sorry, I had a problem talking to ElevenLabs"
 
+# Input that gives the agent a notice of the session
+LIVE_NOTICE_PROMPT = "Notice, not said by the user: {notice}"
+
 # Language of an agent that gets no language for the session
 DEFAULT_LANGUAGE = "en"
 
@@ -423,6 +426,11 @@ class _LiveSession:
                         "elevenlabs_live_audio",
                     )
                 )
+                tasks.append(
+                    self._hass.async_create_task(
+                        self._async_send_notices(websocket), "elevenlabs_live_notices"
+                    )
+                )
                 input_ended = self._hass.async_create_task(
                     self._input_ended.wait(), "elevenlabs_live_input_ended"
                 )
@@ -492,6 +500,22 @@ class _LiveSession:
                     del buffer[:bytes_per_chunk]
         finally:
             self._input_ended.set()
+
+    async def _async_send_notices(
+        self, websocket: aiohttp.ClientWebSocketResponse
+    ) -> None:
+        """Send the notices of the session to the agent."""
+        if self._session.notices is None:
+            return
+        async for notice in self._session.notices:
+            # The agent answers text of the user with speech. ElevenLabs sends
+            # no transcript for it, so it does not reach the chat log
+            await websocket.send_json(
+                {
+                    "type": "user_message",
+                    "text": LIVE_NOTICE_PROMPT.format(notice=notice),
+                }
+            )
 
     def _async_input_audio(self, pcm_format: ffmpeg.PcmFormat) -> AsyncIterable[bytes]:
         """Return the audio of the user in the format that the agent expects."""
