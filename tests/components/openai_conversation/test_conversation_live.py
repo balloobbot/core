@@ -835,6 +835,59 @@ async def test_user_speaks_during_tool_call(
 
 
 @pytest.mark.usefixtures("mock_init_live_component", "mock_connect")
+async def test_notice(
+    hass: HomeAssistant,
+    chat_log: conversation.ChatLog,
+    mock_connection: MockRealtimeConnection,
+    live_session: conversation.LiveSession,
+    audio_input: MockAudioInput,
+    audio_output: Mock,
+) -> None:
+    """Test the model gets a notice of the session and responds to it."""
+    notices: asyncio.Queue[str] = asyncio.Queue()
+
+    async def async_notices() -> AsyncGenerator[str]:
+        while True:
+            yield await notices.get()
+
+    live_session.notices = async_notices()
+    task = hass.async_create_task(conversation.async_converse_live(hass, live_session))
+    notices.put_nowait("Nobody spoke.")
+    await _async_wait_for(lambda: mock_connection.response.create.await_count == 1)
+    mock_connection.receive(
+        _response_created("resp_1"),
+        _audio("resp_1", "item_1", b"there"),
+        _transcript_done("resp_1", "item_1", "Are you still there?"),
+    )
+    await _async_wait_for(lambda: audio_output.async_write.call_count == 1)
+    # The model still speaks, so it does not get a second response
+    notices.put_nowait("Nobody spoke again.")
+    await _async_wait_for(
+        lambda: mock_connection.conversation.item.create.await_count == 2
+    )
+    mock_connection.receive(
+        _response_done("resp_1", _message("item_1", "Are you still there?"))
+    )
+    await mock_connection.async_wait_received()
+    audio_input.end()
+    await task
+
+    assert mock_connection.conversation.item.create.await_args_list == [
+        call(
+            item={
+                "type": "message",
+                "role": "system",
+                "content": [{"type": "input_text", "text": notice}],
+            }
+        )
+        for notice in ("Nobody spoke.", "Nobody spoke again.")
+    ]
+    mock_connection.response.create.assert_awaited_once_with(response=omit)
+    # A notice is not something the user said
+    assert _chat_log_content(chat_log) == [("assistant", "Are you still there?")]
+
+
+@pytest.mark.usefixtures("mock_init_live_component", "mock_connect")
 async def test_hang_up_after_goodbye(
     hass: HomeAssistant,
     chat_log: conversation.ChatLog,

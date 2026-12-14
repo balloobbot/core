@@ -174,9 +174,15 @@ class OpenAILiveSession:
         writer = self._hass.async_create_task(
             self._async_write_chat_log(connection), "openai_live_chat_log"
         )
-        tasks = (sender, receiver, writer)
+        notifier = self._hass.async_create_task(
+            self._async_send_notices(connection), "openai_live_notices"
+        )
+        tasks = (sender, receiver, writer, notifier)
         try:
-            await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            # The notices can end before the session does
+            await asyncio.wait(
+                (sender, receiver, writer), return_when=asyncio.FIRST_COMPLETED
+            )
             if self._input_ended.is_set() and not (receiver.done() or writer.done()):
                 # After a hang up, the audio output already has the last
                 # speech: the model calls its tools after its response. Without
@@ -266,6 +272,25 @@ class OpenAILiveSession:
                 )
                 del buffer[:bytes_per_chunk]
         self._input_ended.set()
+
+    async def _async_send_notices(self, connection: AsyncRealtimeConnection) -> None:
+        """Give the notices of the session to the model."""
+        if self._session.notices is None:
+            return
+        async for notice in self._session.notices:
+            # A system message is context that the user did not say
+            await connection.conversation.item.create(
+                item={
+                    "type": "message",
+                    "role": "system",
+                    "content": [{"type": "input_text", "text": notice}],
+                }
+            )
+            if self._response_expected or not self._written.is_set():
+                # The API refuses a second response. The response that
+                # follows the tool calls or the next turn has the notice.
+                continue
+            await self._async_create_response(connection)
 
     async def _async_receive(self, connection: AsyncRealtimeConnection) -> None:
         """Handle the events of the API until the connection closes."""
