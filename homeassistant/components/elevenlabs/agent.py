@@ -32,6 +32,7 @@ AGENT_CONVERSATION_CONFIG = {
             "interruption",
             "user_transcript",
             "agent_response",
+            "agent_response_correction",
             "agent_response_complete",
             "client_tool_call",
             "client_error",

@@ -110,6 +110,18 @@ class MockWebSocket:
             {"type": "agent_response", "agent_response_event": {"agent_response": text}}
         )
 
+    def agent_response_correction(self, original: str, corrected: str) -> None:
+        """Queue the text that the agent said before the user interrupted it."""
+        self.agent_send(
+            {
+                "type": "agent_response_correction",
+                "agent_response_correction_event": {
+                    "original_agent_response": original,
+                    "corrected_agent_response": corrected,
+                },
+            }
+        )
+
     def agent_response_complete(self) -> None:
         """Queue the end of the response of the agent."""
         self.agent_send(
@@ -176,10 +188,12 @@ class MockAudio:
         assert self.pcm_format is not None
         self.written.append(chunk)
 
-    def async_clear(self) -> None:
+    def async_clear(self) -> int:
         """Drop the queued speech."""
         self.cleared += 1
+        dropped = sum(len(chunk) for chunk in self.written)
         self.written.clear()
+        return dropped
 
     def async_hang_up(self) -> None:
         """End the session, as the pipeline does: the audio of the user ends."""
@@ -358,7 +372,7 @@ async def _wait_for(condition: Callable[[], Any]) -> None:
     for _ in range(1000):
         if condition():
             return
-        await asyncio.sleep(0)
+        await asyncio.sleep(0.001)
     pytest.fail("The condition did not become true")
 
 
@@ -492,6 +506,7 @@ async def test_live_session(
     )
     # Speech from before the interruption that arrives after it
     mock_websocket.agent_audio(b"a time", 4)
+    mock_websocket.agent_response_correction("Once upon a time.", "Once upon...")
     mock_websocket.user_transcript("Stop.")
     # The user said nothing for some time and the agent speaks again
     mock_websocket.user_transcript("...")
@@ -508,29 +523,22 @@ async def test_live_session(
     mock_websocket.user_transcript("Goodbye.")
     mock_websocket.agent_audio(b"bye", 6)
     mock_websocket.agent_response("Goodbye!")
-    mock_websocket.tool_call("hang_up", {})
-    await _wait_for(lambda: mock_websocket.sent_of_type("client_tool_result"))
-    assert mock_websocket.sent_of_type("client_tool_result") == [
-        {
-            "type": "client_tool_result",
-            "tool_call_id": "call_hang_up",
-            "result": '{"data":{"success":true},"error":false}',
-            "is_error": False,
-        }
-    ]
-    assert audio.hung_up
-    # The session waits for the agent to finish
-    await asyncio.sleep(0)
-    assert not task.done()
-    mock_websocket.agent_response_complete()
-    await task
+    with patch("homeassistant.components.elevenlabs.conversation.LIVE_QUIET_TIME", 0.2):
+        mock_websocket.tool_call("hang_up", {})
+        await _wait_for(lambda: audio.hung_up)
+        # The session waits for the speech from before the tool call
+        assert not task.done()
+        mock_websocket.agent_audio(b"bye!", 6)
+        await task
 
     assert mock_websocket.closed
-    assert audio.written == [b"okay", b"bye"]
+    assert audio.written == [b"okay", b"bye", b"bye!"]
+    # The agent gets no result: it would answer it with more speech
+    assert not mock_websocket.sent_of_type("client_tool_result")
     assert _contents(chat_log) == [
         ("assistant", "Hello, how can I help?"),
         ("user", "Tell me a story."),
-        ("assistant", "Once upon a time."),
+        ("assistant", "Once upon..."),
         ("user", "Stop."),
         ("assistant", "Okay."),
         ("user", "Goodbye."),
@@ -653,6 +661,7 @@ async def test_tool_call(
         }
     ]
     mock_websocket.agent_response("It is the mail.")
+    mock_websocket.agent_response_complete()
     await _wait_for(lambda: len(chat_log.content) == 5)
     assert _contents(chat_log) == [
         ("user", "Who is it?"),
@@ -752,38 +761,73 @@ async def test_input_ends_during_response(
     hass: HomeAssistant,
     mock_websocket: MockWebSocket,
     start_session: SessionStarter,
+    chat_log: conversation.ChatLog,
 ) -> None:
-    """Test the agent finishes its response after the audio of the user ended."""
+    """Test the session ends at once when the user ends it during a response."""
     audio = MockAudio()
     task = start_session(audio)
     mock_websocket.agent_start()
     mock_websocket.agent_audio(b"one", 1)
+    mock_websocket.agent_response("One, two.")
     await _wait_for(lambda: audio.written)
 
-    assert mock_websocket.sent_audio == []
     audio.end_input()
-    # ElevenLabs needs audio to complete the response: the session sends silence
-    await _wait_for(lambda: mock_websocket.sent_audio)
-    assert mock_websocket.sent_audio[0] == CHUNK
+    await task
+    assert mock_websocket.closed
+    assert _contents(chat_log) == [("assistant", "One, two.")]
+
+
+async def test_input_ends_during_tool_call(
+    hass: HomeAssistant,
+    mock_websocket: MockWebSocket,
+    start_session: SessionStarter,
+    chat_log: conversation.ChatLog,
+) -> None:
+    """Test the session waits for a tool that runs when the input ends."""
+    audio = MockAudio()
+    tool = MockTool()
+    tool.finish.clear()
+    task = start_session(
+        audio,
+        llm_api=llm.StaticAPI(
+            hass=hass, id="test", name="Test", api_prompt="Test.", tools=[tool]
+        ),
+    )
+    mock_websocket.agent_start()
+    mock_websocket.tool_call("test_tool", {"name": "door"})
+    await _wait_for(tool.called.is_set)
+
+    audio.end_input()
+    await asyncio.sleep(0.01)
     assert not task.done()
 
-    mock_websocket.agent_audio(b"two", 2)
-    mock_websocket.agent_response_complete()
+    tool.finish.set()
     await task
-    assert audio.written == [b"one", b"two"]
+    assert _contents(chat_log) == [
+        ("assistant", ["test_tool"]),
+        ("tool_result", {"args": {"name": "door"}}),
+    ]
+    assert not mock_websocket.sent_of_type("client_tool_result")
 
 
-async def test_input_ends_agent_does_not_finish(
+async def test_input_ends_tool_does_not_finish(
     hass: HomeAssistant,
     mock_websocket: MockWebSocket,
     start_session: SessionStarter,
 ) -> None:
-    """Test the session does not wait forever for the agent to finish."""
+    """Test the session does not wait forever for a tool to finish."""
     audio = MockAudio()
-    task = start_session(audio)
+    tool = MockTool()
+    tool.finish.clear()
+    task = start_session(
+        audio,
+        llm_api=llm.StaticAPI(
+            hass=hass, id="test", name="Test", api_prompt="Test.", tools=[tool]
+        ),
+    )
     mock_websocket.agent_start()
-    mock_websocket.agent_audio(b"one", 1)
-    await _wait_for(lambda: audio.written)
+    mock_websocket.tool_call("test_tool", {"name": "door"})
+    await _wait_for(tool.called.is_set)
 
     with patch(
         "homeassistant.components.elevenlabs.conversation.LIVE_FINISH_TIMEOUT", 0
@@ -792,6 +836,38 @@ async def test_input_ends_agent_does_not_finish(
         await task
     assert LIVE_FINISH_TIMEOUT > 0
     assert mock_websocket.closed
+
+
+async def test_interrupted_before_speech(
+    hass: HomeAssistant,
+    mock_websocket: MockWebSocket,
+    start_session: SessionStarter,
+    chat_log: conversation.ChatLog,
+) -> None:
+    """Test a response that the user did not hear is not in the chat log."""
+    audio = MockAudio()
+    task = start_session(audio)
+    mock_websocket.agent_start()
+    mock_websocket.user_transcript("Tell me a story.")
+    mock_websocket.agent_response("Once upon a time.")
+    mock_websocket.agent_send(
+        {"type": "interruption", "interruption_event": {"event_id": 2}}
+    )
+    mock_websocket.agent_response_correction("Once upon a time.", "")
+    mock_websocket.user_transcript("Stop.")
+    mock_websocket.agent_response("Okay.")
+    mock_websocket.agent_response_complete()
+    # The response is in the chat log: a late correction does not apply
+    mock_websocket.agent_response_correction("Okay.", "O")
+    await _wait_for(lambda: len(chat_log.content) == 4)
+
+    audio.end_input()
+    await task
+    assert _contents(chat_log) == [
+        ("user", "Tell me a story."),
+        ("user", "Stop."),
+        ("assistant", "Okay."),
+    ]
 
 
 async def test_agent_ends_conversation(
@@ -815,8 +891,9 @@ async def test_cancel(
     hass: HomeAssistant,
     mock_websocket: MockWebSocket,
     start_session: SessionStarter,
+    chat_log: conversation.ChatLog,
 ) -> None:
-    """Test a cancelled session closes at once."""
+    """Test a cancelled session closes at once and keeps the text of the agent."""
     audio = MockAudio()
     tool = MockTool()
     tool.finish.clear()
@@ -830,6 +907,9 @@ async def test_cancel(
     mock_websocket.agent_audio(b"one", 1)
     mock_websocket.tool_call("test_tool", {"name": "door"})
     await _wait_for(tool.called.is_set)
+    mock_websocket.agent_response("One moment.")
+    mock_websocket.agent_send({"type": "ping", "ping_event": {"event_id": 1}})
+    await _wait_for(lambda: mock_websocket.sent_of_type("pong"))
 
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
@@ -837,6 +917,7 @@ async def test_cancel(
     assert mock_websocket.closed
     assert not audio.hung_up
     assert not mock_websocket.sent_of_type("client_tool_result")
+    assert _contents(chat_log)[-1] == ("assistant", "One moment.")
 
 
 async def test_connection_lost(

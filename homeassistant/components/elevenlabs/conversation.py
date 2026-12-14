@@ -61,8 +61,16 @@ CONNECT_TIMEOUT = 10
 # Seconds that ElevenLabs waits for the result of a tool. The API allows 120
 TOOL_TIMEOUT = 60
 
-# Seconds a live session waits for the agent to finish after the input ended
+# Seconds a live session waits for a tool and the last speech of the agent,
+# after a tool ended the audio of the user
 LIVE_FINISH_TIMEOUT = 10
+
+# The speech of the agent is complete when no audio arrived for this time
+LIVE_QUIET_TIME = 1.0
+
+# Seconds that the end of the audio of the user can arrive after the tool that
+# ended it is done
+TOOL_INPUT_END_GRACE = 0.1
 
 # Types that an ElevenLabs tool parameter can have, next to object and array
 LITERAL_TYPES = {"boolean", "integer", "number", "string"}
@@ -385,15 +393,21 @@ class _LiveSession:
         # Format of the audio that the agent expects. The agent gives it when
         # the conversation starts
         self._input_format: asyncio.Future[ffmpeg.PcmFormat] = hass.loop.create_future()
-        # Set while the agent does not respond
-        self._idle = asyncio.Event()
-        self._idle.set()
         # Audio events up to this ID belong to speech that the user interrupted
         self._last_interruption_id = 0
+        self._last_audio = 0.0
+        # Text of the agent that is not in the chat log yet. After an
+        # interruption, ElevenLabs corrects it to the text that was spoken
+        self._response: str | None = None
         self._tool_calls: set[asyncio.Task[None]] = set()
+        self._tool_ended_input = False
 
     async def async_run(self, websocket: aiohttp.ClientWebSocketResponse) -> None:
-        """Hold the session until the input ends and the agent is done."""
+        """Hold the session until the audio of the user ends.
+
+        When a tool ended it, like the tool to hang up, wait for the tool and
+        for the speech from before its call. Nobody hears the agent otherwise.
+        """
         receiver = self._hass.async_create_task(
             self._async_receive(websocket), "elevenlabs_live_receive"
         )
@@ -421,17 +435,9 @@ class _LiveSession:
                 await asyncio.wait(
                     (receiver, input_ended), return_when=asyncio.FIRST_COMPLETED
                 )
-            if not receiver.done():
-                # The agent can still say goodbye
-                with suppress(TimeoutError):
-                    async with asyncio.timeout(LIVE_FINISH_TIMEOUT):
-                        idle = self._hass.async_create_task(self._idle.wait())
-                        try:
-                            await asyncio.wait(
-                                (receiver, idle), return_when=asyncio.FIRST_COMPLETED
-                            )
-                        finally:
-                            idle.cancel()
+            with suppress(TimeoutError):
+                async with asyncio.timeout(LIVE_FINISH_TIMEOUT):
+                    await self._async_finish(receiver)
             if receiver.done():
                 # Raise its error. ElevenLabs ended the conversation otherwise
                 receiver.result()
@@ -447,11 +453,28 @@ class _LiveSession:
                     asyncio.CancelledError, aiohttp.ClientError, HomeAssistantError
                 ):
                     await task
+            await self._async_add_response()
+
+    async def _async_finish(self, receiver: asyncio.Task[None]) -> None:
+        """Wait for the running tools, and for the last speech if a tool ended the input."""
+        loop = self._hass.loop
+        while not receiver.done():
+            if self._tool_calls:
+                await asyncio.wait(
+                    (receiver, *self._tool_calls), return_when=asyncio.FIRST_COMPLETED
+                )
+            elif (
+                self._tool_ended_input
+                and (quiet := self._last_audio + LIVE_QUIET_TIME - loop.time()) > 0
+            ):
+                await asyncio.wait((receiver,), timeout=quiet)
+            else:
+                return
 
     async def _async_send_audio(
         self, websocket: aiohttp.ClientWebSocketResponse, pcm_format: ffmpeg.PcmFormat
     ) -> None:
-        """Send the audio of the user, and silence after it ended."""
+        """Send the audio of the user until it ends."""
         try:
             bytes_per_chunk = (
                 pcm_format.sample_rate
@@ -474,12 +497,6 @@ class _LiveSession:
                     del buffer[:bytes_per_chunk]
         finally:
             self._input_ended.set()
-
-        # ElevenLabs does not complete a response without audio of the user
-        silence = base64.b64encode(bytes(bytes_per_chunk)).decode()
-        while True:
-            await websocket.send_json({"user_audio_chunk": silence})
-            await asyncio.sleep(MS_PER_AUDIO_CHUNK / 1000)
 
     def _async_input_audio(self, pcm_format: ffmpeg.PcmFormat) -> AsyncIterable[bytes]:
         """Return the audio of the user in the format that the agent expects."""
@@ -539,7 +556,7 @@ class _LiveSession:
             event = message["audio_event"]
             if int(event["event_id"]) <= self._last_interruption_id:
                 return
-            self._idle.clear()
+            self._last_audio = self._hass.loop.time()
             self._session.audio_output.async_write(
                 base64.b64decode(event["audio_base_64"])
             )
@@ -548,7 +565,6 @@ class _LiveSession:
             # The user talks over the agent
             self._last_interruption_id = int(message["interruption_event"]["event_id"])
             self._session.audio_output.async_clear()
-            self._idle.set()
 
         elif message_type == "user_transcript":
             event = message["user_transcription_event"]
@@ -556,23 +572,26 @@ class _LiveSession:
             # agent speaks again
             transcript = event["user_transcript"].strip()
             if transcript.strip(" .…"):
+                await self._async_add_response()
                 self._chat_log.async_add_user_content(
                     conversation.UserContent(content=transcript)
                 )
 
         elif message_type == "agent_response":
-            event = message["agent_response_event"]
-            if response := event["agent_response"].strip():
-                async for _content in self._chat_log.async_add_delta_content_stream(
-                    self._agent_id, _async_one_delta({"content": response})
-                ):
-                    pass
+            await self._async_add_response()
+            self._response = message["agent_response_event"]["agent_response"]
+
+        elif message_type == "agent_response_correction":
+            # The user interrupted the agent
+            event = message["agent_response_correction_event"]
+            if self._response is not None:
+                self._response = event["corrected_agent_response"]
 
         elif message_type == "agent_response_complete":
-            self._idle.set()
+            await self._async_add_response()
 
         elif message_type == "client_tool_call":
-            self._idle.clear()
+            await self._async_add_response()
             # A tool can take long. The agent keeps sending messages meanwhile
             task = self._hass.async_create_task(
                 self._async_call_tool(websocket, message["client_tool_call"]),
@@ -583,6 +602,16 @@ class _LiveSession:
 
         elif message_type == "client_error":
             _LOGGER.warning("Error from ElevenLabs: %s", message.get("error_event"))
+
+    async def _async_add_response(self) -> None:
+        """Add the text that the agent said to the chat log."""
+        response, self._response = self._response, None
+        if response is None or not (response := response.strip()):
+            return
+        async for _content in self._chat_log.async_add_delta_content_stream(
+            self._agent_id, _async_one_delta({"content": response})
+        ):
+            pass
 
     async def _async_call_tool(
         self, websocket: aiohttp.ClientWebSocketResponse, tool_call: dict[str, Any]
@@ -597,6 +626,14 @@ class _LiveSession:
             self._agent_id, _async_one_delta({"tool_calls": [tool_input]})
         ):
             if not isinstance(content, conversation.ToolResultContent):
+                continue
+            # A tool can end the audio of the user, like the tool to hang up
+            with suppress(TimeoutError):
+                async with asyncio.timeout(TOOL_INPUT_END_GRACE):
+                    await self._input_ended.wait()
+            if self._input_ended.is_set():
+                # The agent would answer the result with more speech
+                self._tool_ended_input = True
                 continue
             await websocket.send_json(
                 {
