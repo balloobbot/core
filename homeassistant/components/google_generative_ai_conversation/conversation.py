@@ -645,17 +645,15 @@ class _LiveSession:
         receiver = self._hass.async_create_task(
             self._async_receive(connection), "google_generative_ai_live_receive"
         )
-        input_ended = self._hass.async_create_task(
-            self._input_ended.wait(), "google_generative_ai_live_input_ended"
-        )
         notifier = self._hass.async_create_task(
             self._async_send_system_messages(connection),
             "google_generative_ai_live_system_messages",
         )
         try:
-            await asyncio.wait(
-                (receiver, input_ended), return_when=asyncio.FIRST_COMPLETED
-            )
+            await asyncio.wait((receiver, sender), return_when=asyncio.FIRST_COMPLETED)
+            if sender.done():
+                # Raise its error: the connection failed, the input did not end
+                sender.result()
             if not receiver.done() and self._session.audio_output.hung_up:
                 # The model can still say goodbye
                 with suppress(TimeoutError):
@@ -673,7 +671,7 @@ class _LiveSession:
                 if not self._input_ended.is_set():
                     raise HomeAssistantError(ERROR_GETTING_RESPONSE)
         finally:
-            for task in (sender, receiver, input_ended, notifier):
+            for task in (sender, receiver, notifier):
                 task.cancel()
             for task in (sender, receiver, notifier):
                 with suppress(asyncio.CancelledError, APIError, WebSocketException):
