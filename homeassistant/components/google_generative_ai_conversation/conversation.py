@@ -55,6 +55,10 @@ LIVE_START_MESSAGE_PROMPT = (
 # Input that gives the model a system message of the session
 LIVE_SYSTEM_MESSAGE_PROMPT = "Notice, not said by the user: {message}"
 
+# Turn of the model after the chat log of earlier sessions. Without it, the model
+# acts again on the last request of the user, for example a request to hang up.
+LIVE_HISTORY_END = "(The session ended.)"
+
 # Google recommends chunks of 20 to 40 ms; the pipeline sends 10 ms
 MS_PER_AUDIO_CHUNK = 40
 
@@ -623,6 +627,9 @@ class _LiveSession:
     async def async_run(self, connection: AsyncSession) -> None:
         """Hold the session until the input ends and the model is done."""
         if history := _history_turns(self._chat_log.content[1:]):
+            history.append(
+                Content(role="model", parts=[Part.from_text(text=LIVE_HISTORY_END)])
+            )
             await connection.send_client_content(turns=history, turn_complete=False)
         self._session.audio_output.async_start(LIVE_OUTPUT_FORMAT)
         if start_message := self._session.start_message:
@@ -645,17 +652,15 @@ class _LiveSession:
         receiver = self._hass.async_create_task(
             self._async_receive(connection), "google_generative_ai_live_receive"
         )
-        input_ended = self._hass.async_create_task(
-            self._input_ended.wait(), "google_generative_ai_live_input_ended"
-        )
         notifier = self._hass.async_create_task(
             self._async_send_system_messages(connection),
             "google_generative_ai_live_system_messages",
         )
         try:
-            await asyncio.wait(
-                (receiver, input_ended), return_when=asyncio.FIRST_COMPLETED
-            )
+            await asyncio.wait((receiver, sender), return_when=asyncio.FIRST_COMPLETED)
+            if sender.done():
+                # Raise its error: the connection failed, the input did not end
+                sender.result()
             if not receiver.done() and self._session.audio_output.hung_up:
                 # The model can still say goodbye
                 with suppress(TimeoutError):
@@ -673,7 +678,7 @@ class _LiveSession:
                 if not self._input_ended.is_set():
                     raise HomeAssistantError(ERROR_GETTING_RESPONSE)
         finally:
-            for task in (sender, receiver, input_ended, notifier):
+            for task in (sender, receiver, notifier):
                 task.cancel()
             for task in (sender, receiver, notifier):
                 with suppress(asyncio.CancelledError, APIError, WebSocketException):
