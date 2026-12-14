@@ -40,8 +40,10 @@ _LOGGER = logging.getLogger(__name__)
 # Time that the user has to answer a question, in seconds
 ANSWER_TIMEOUT = 60
 
-# Seconds that a live session for one command waits for the first turn
-LIVE_COMMAND_TIMEOUT = 15
+# Seconds that a live session for one command waits for the first turn. The pipeline
+# ends a session in which nobody speaks. This limit is for a session with sound that
+# the conversation entity takes no turn for. A first command can be long.
+LIVE_COMMAND_TIMEOUT = 60
 
 # Prompt for the conversation entity that asks a question in a live session
 LIVE_ASK_QUESTION_PROMPT = (
