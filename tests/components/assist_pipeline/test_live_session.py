@@ -459,6 +459,76 @@ async def test_live_session_listening_answer_not_kept(
     assert seen == [[], expected_content]
 
 
+@pytest.mark.parametrize(
+    ("speech_chunks", "expected_chunks", "expected_hung_up", "expected_reason"),
+    [
+        # The input ends 3 chunks of silence after the hang up
+        ((), 3, True, "hang_up"),
+        # The user speaks after the hang up: the session goes on until the silence
+        ((1, 2), 13, False, "silence"),
+        # A short sound does not keep the session open
+        ((1,), 4, True, "hang_up"),
+    ],
+)
+async def test_live_session_follow_up_after_hang_up(
+    hass: HomeAssistant,
+    live_agent: MockAudioConversationEntity,
+    speech_chunks: tuple[int, ...],
+    expected_chunks: int,
+    expected_hung_up: bool,
+    expected_reason: str,
+) -> None:
+    """Test the user can still speak after a hang up in a session that shows that it listens."""
+    chunks = 0
+    hung_up: bool | None = None
+
+    async def audio() -> AsyncGenerator[bytes]:
+        while True:
+            yield make_10ms_chunk(b"")
+            await asyncio.sleep(0)
+
+    async def handler(
+        session: conversation.LiveSession, chat_log: conversation.ChatLog
+    ) -> None:
+        nonlocal chunks, hung_up
+        session.audio_output.async_hang_up()
+        async for _ in session.audio_input:
+            chunks += 1
+        hung_up = session.audio_output.hung_up
+
+    live_agent.live_session_handler = handler
+    events: list[assist_pipeline.PipelineEvent] = []
+    scored = 0
+
+    def score(audio: bytes) -> float:
+        nonlocal scored
+        scored += 1
+        return 1.0 if scored - 1 in speech_chunks else 0.0
+
+    with (
+        patch(
+            "homeassistant.components.assist_pipeline.audio_enhancer.MicroVad"
+        ) as mock_micro_vad,
+        patch.multiple(
+            "homeassistant.components.assist_pipeline.live_session",
+            _FOLLOW_UP_SECONDS=0.03,
+            _SILENCE_MESSAGE_SECONDS=0.05,
+            _SILENCE_CLOSE_SECONDS=0.05,
+            _SPEECH_SECONDS=0.02,
+            _SPEECH_GAP_SECONDS=0.02,
+        ),
+    ):
+        mock_micro_vad.return_value.Process10ms.side_effect = score
+        async with asyncio.timeout(5):
+            await _async_run_live(
+                hass, audio(), events, live_listening_message="Say hmm"
+            )
+
+    assert chunks == expected_chunks
+    assert hung_up is expected_hung_up
+    assert events[-1].data == {"reason": expected_reason}
+
+
 async def test_live_session_no_silence_while_entity_speaks(
     hass: HomeAssistant, live_agent: MockAudioConversationEntity
 ) -> None:

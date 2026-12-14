@@ -52,6 +52,9 @@ _SILENCE_MESSAGE = (
     f"Nobody spoke for {_SILENCE_MESSAGE_SECONDS} seconds. Ask if the user is "
     "still there, or say goodbye and end the call."
 )
+# Seconds after a hang up in which the user can still speak, in a session that
+# shows that it listens. Speech of the user keeps the session open.
+_FOLLOW_UP_SECONDS = 2
 _SPEECH_THRESHOLD = 0.5
 # Seconds of speech of the user that end a silence
 _SPEECH_SECONDS = 0.5
@@ -187,6 +190,8 @@ class _LiveSessionProcessor:
         self._audio_input = AudioInput(host, find_command_end=False, score_speech=True)
         self._output: _PacedAudioOutput | None = None
         self._hung_up = asyncio.Event()
+        # The entity hung up, and the user can still speak
+        self._hang_up_pending = False
         self._user_closed = False
         self._system_messages: asyncio.Queue[str | None] = asyncio.Queue()
         # Whole milliseconds, so the sums are exact
@@ -245,6 +250,7 @@ class _LiveSessionProcessor:
         try:
             await self._async_hold_session(request)
         finally:
+            _LOGGER.debug("The live session ended, reason: %s", self.host.end_reason)
             self.cleanup()
             await self._audio_input.async_close_run()
 
@@ -379,6 +385,10 @@ class _LiveSessionProcessor:
                 self._user_spoke = True
                 self._silence_ms = 0
                 self._silence_message_sent = False
+                if self._hang_up_pending:
+                    # The user is not done
+                    self._hang_up_pending = False
+                    self._output.hung_up = False
             return False
         self._silence_ms += MS_PER_CHUNK
         self._speech_gap_ms += MS_PER_CHUNK
@@ -387,6 +397,10 @@ class _LiveSessionProcessor:
             self._speech_ms = 0
         if self._speech_ms:
             # The user can be in the middle of a word
+            return False
+        if self._hang_up_pending:
+            if self._silence_ms >= _FOLLOW_UP_SECONDS * 1000:
+                self._hung_up.set()
             return False
         if self._silence_message_sent:
             return self._silence_ms >= _SILENCE_CLOSE_SECONDS * 1000
@@ -401,6 +415,9 @@ class _LiveSessionProcessor:
             self._silence_message_sent = True
             self._listening_message_sent = listening_message is not None
             self._silence_ms = 0
+            _LOGGER.debug(
+                "Sending a system message after %s seconds of silence", seconds
+            )
             self._system_messages.put_nowait(message)
         return False
 
@@ -412,4 +429,9 @@ class _LiveSessionProcessor:
     @callback
     def _async_hang_up(self) -> None:
         """End the input. The entity finishes its response and returns."""
-        self._hung_up.set()
+        if self.host.live_listening_message is None:
+            self._hung_up.set()
+            return
+        # The input ends when the user says nothing after the speech of the entity
+        self._hang_up_pending = True
+        self._silence_ms = 0
