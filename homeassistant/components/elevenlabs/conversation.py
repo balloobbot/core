@@ -62,15 +62,11 @@ CONNECT_TIMEOUT = 10
 TOOL_TIMEOUT = 60
 
 # Seconds a live session waits for a tool and the last speech of the agent,
-# after a tool ended the audio of the user
+# after the audio of the user ended
 LIVE_FINISH_TIMEOUT = 10
 
 # The speech of the agent is complete when no audio arrived for this time
 LIVE_QUIET_TIME = 1.0
-
-# Seconds that the end of the audio of the user can arrive after the tool that
-# ended it is done
-TOOL_INPUT_END_GRACE = 0.1
 
 # Types that an ElevenLabs tool parameter can have, next to object and array
 LITERAL_TYPES = {"boolean", "integer", "number", "string"}
@@ -400,13 +396,12 @@ class _LiveSession:
         # interruption, ElevenLabs corrects it to the text that was spoken
         self._response: str | None = None
         self._tool_calls: set[asyncio.Task[None]] = set()
-        self._tool_ended_input = False
 
     async def async_run(self, websocket: aiohttp.ClientWebSocketResponse) -> None:
         """Hold the session until the audio of the user ends.
 
-        When a tool ended it, like the tool to hang up, wait for the tool and
-        for the speech from before its call. Nobody hears the agent otherwise.
+        After a hang up, wait for the last speech first. When the user ended
+        the session, nobody hears the agent.
         """
         receiver = self._hass.async_create_task(
             self._async_receive(websocket), "elevenlabs_live_receive"
@@ -456,7 +451,7 @@ class _LiveSession:
             await self._async_add_response()
 
     async def _async_finish(self, receiver: asyncio.Task[None]) -> None:
-        """Wait for the running tools, and for the last speech if a tool ended the input."""
+        """Wait for the running tools, and after a hang up for the last speech."""
         loop = self._hass.loop
         while not receiver.done():
             if self._tool_calls:
@@ -464,7 +459,7 @@ class _LiveSession:
                     (receiver, *self._tool_calls), return_when=asyncio.FIRST_COMPLETED
                 )
             elif (
-                self._tool_ended_input
+                self._session.audio_output.hung_up
                 and (quiet := self._last_audio + LIVE_QUIET_TIME - loop.time()) > 0
             ):
                 await asyncio.wait((receiver,), timeout=quiet)
@@ -627,13 +622,8 @@ class _LiveSession:
         ):
             if not isinstance(content, conversation.ToolResultContent):
                 continue
-            # A tool can end the audio of the user, like the tool to hang up
-            with suppress(TimeoutError):
-                async with asyncio.timeout(TOOL_INPUT_END_GRACE):
-                    await self._input_ended.wait()
-            if self._input_ended.is_set():
+            if self._session.audio_output.hung_up:
                 # The agent would answer the result with more speech
-                self._tool_ended_input = True
                 continue
             await websocket.send_json(
                 {

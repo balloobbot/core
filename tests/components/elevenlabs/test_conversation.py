@@ -807,6 +807,41 @@ async def test_input_ends_during_tool_call(
         ("assistant", ["test_tool"]),
         ("tool_result", {"args": {"name": "door"}}),
     ]
+    # Nobody hung up, so the agent gets the result
+    assert mock_websocket.sent_of_type("client_tool_result")
+    assert not audio.hung_up
+
+
+async def test_hang_up_during_tool_call(
+    hass: HomeAssistant,
+    mock_websocket: MockWebSocket,
+    start_session: SessionStarter,
+    chat_log: conversation.ChatLog,
+) -> None:
+    """Test the agent gets no result of a tool that finishes after a hang up."""
+    audio = MockAudio()
+    tool = MockTool()
+    tool.finish.clear()
+    task = start_session(
+        audio,
+        llm_api=llm.StaticAPI(
+            hass=hass, id="test", name="Test", api_prompt="Test.", tools=[tool]
+        ),
+    )
+    mock_websocket.agent_start()
+    mock_websocket.tool_call("test_tool", {"name": "door"})
+    await _wait_for(tool.called.is_set)
+
+    audio.async_hang_up()
+    await asyncio.sleep(0.01)
+    assert not task.done()
+
+    tool.finish.set()
+    await task
+    assert _contents(chat_log) == [
+        ("assistant", ["test_tool"]),
+        ("tool_result", {"args": {"name": "door"}}),
+    ]
     assert not mock_websocket.sent_of_type("client_tool_result")
 
 
