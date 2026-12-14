@@ -291,26 +291,39 @@ async def test_live_session_user_closes(
     assert "Error" not in str(chat_logs[0].content)
 
 
+SILENCE_MESSAGE = (
+    "Nobody spoke for 7 seconds. Ask if the user is still there, or say goodbye "
+    "and end the call."
+)
+
+
 @pytest.mark.parametrize(
-    ("speech_chunks", "expected_notices", "expected_chunks"),
+    ("listening_message", "speech_chunks", "expected_messages", "expected_chunks"),
     [
-        # Notice after 5 chunks of silence, end after 5 more
-        ((), 1, 10),
-        # The user speaks after the notice: a new notice comes first
-        ((5, 6), 2, 17),
+        # System message after 5 chunks of silence, end after 5 more
+        (None, (), [SILENCE_MESSAGE], 10),
+        # The user speaks after the system message: a new system message comes first
+        (None, (5, 6), [SILENCE_MESSAGE, SILENCE_MESSAGE], 17),
         # Speech that is too short does not end the silence
-        ((5,), 1, 11),
+        (None, (5,), [SILENCE_MESSAGE], 11),
+        # The listening message comes after 2 chunks of silence at the start
+        ("Say hmm", (), ["Say hmm"], 7),
+        # The user answers the listening message, and is silent later
+        ("Say hmm", (2, 3), ["Say hmm", SILENCE_MESSAGE], 14),
+        # No listening message after the user spoke
+        ("Say hmm", (0, 1), [SILENCE_MESSAGE], 12),
     ],
 )
 async def test_live_session_silence(
     hass: HomeAssistant,
     live_agent: MockAudioConversationEntity,
+    listening_message: str | None,
     speech_chunks: tuple[int, ...],
-    expected_notices: int,
+    expected_messages: list[str],
     expected_chunks: int,
 ) -> None:
-    """Test the entity gets a notice after silence, and then the session ends."""
-    notices: list[str] = []
+    """Test the entity gets a system message after silence, and then the session ends."""
+    messages: list[str] = []
     chunks = 0
 
     async def audio() -> AsyncGenerator[bytes]:
@@ -322,15 +335,15 @@ async def test_live_session_silence(
         session: conversation.LiveSession, chat_log: conversation.ChatLog
     ) -> None:
         nonlocal chunks
-        assert session.notices is not None
+        assert session.system_messages is not None
 
-        async def read_notices() -> None:
-            notices.extend([notice async for notice in session.notices])
+        async def read_system_messages() -> None:
+            messages.extend([message async for message in session.system_messages])
 
-        reader = hass.async_create_task(read_notices())
+        reader = hass.async_create_task(read_system_messages())
         async for _ in session.audio_input:
             chunks += 1
-        # The notices end with the audio of the user
+        # The system messages end with the audio of the user
         await reader
         assert not session.audio_output.hung_up
 
@@ -349,17 +362,19 @@ async def test_live_session_silence(
         ) as mock_micro_vad,
         patch.multiple(
             "homeassistant.components.assist_pipeline.live_session",
-            _SILENCE_NOTICE_SECONDS=0.05,
+            _LISTENING_MESSAGE_SECONDS=0.02,
+            _SILENCE_MESSAGE_SECONDS=0.05,
             _SILENCE_CLOSE_SECONDS=0.05,
             _SPEECH_SECONDS=0.02,
         ),
     ):
         mock_micro_vad.return_value.Process10ms.side_effect = score
         async with asyncio.timeout(5):
-            await _async_run_live(hass, audio(), events)
+            await _async_run_live(
+                hass, audio(), events, live_listening_message=listening_message
+            )
 
-    assert len(notices) == expected_notices
-    assert notices[0].startswith("Nobody spoke for 15 seconds.")
+    assert messages == expected_messages
     assert chunks == expected_chunks
     assert events[-1].data == {"reason": "silence"}
 
@@ -368,7 +383,7 @@ async def test_live_session_no_silence_while_entity_speaks(
     hass: HomeAssistant, live_agent: MockAudioConversationEntity
 ) -> None:
     """Test the time that the entity speaks is not silence."""
-    notices: list[str] = []
+    messages: list[str] = []
 
     async def audio() -> AsyncGenerator[bytes]:
         for _ in range(30):
@@ -377,26 +392,26 @@ async def test_live_session_no_silence_while_entity_speaks(
     async def handler(
         session: conversation.LiveSession, chat_log: conversation.ChatLog
     ) -> None:
-        assert session.notices is not None
+        assert session.system_messages is not None
         session.audio_output.async_start(OUTPUT_FORMAT)
         # 2 seconds: it still plays when the audio of the user ends
         session.audio_output.async_write(b"\x01\x02" * 32000)
         async for _ in session.audio_input:
             pass
-        notices.extend([notice async for notice in session.notices])
+        messages.extend([message async for message in session.system_messages])
 
     live_agent.live_session_handler = handler
     events: list[assist_pipeline.PipelineEvent] = []
 
     with patch.multiple(
         "homeassistant.components.assist_pipeline.live_session",
-        _SILENCE_NOTICE_SECONDS=0.05,
+        _SILENCE_MESSAGE_SECONDS=0.05,
         _SILENCE_CLOSE_SECONDS=0.05,
     ):
         async with asyncio.timeout(5):
             await _async_run_live(hass, audio(), events)
 
-    assert notices == []
+    assert messages == []
     assert events[-1].data == {"reason": "closed"}
 
 

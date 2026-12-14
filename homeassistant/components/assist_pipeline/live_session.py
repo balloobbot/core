@@ -41,18 +41,20 @@ _OUTPUT_MAX_QUEUED_SECONDS = 120
 # Seconds that the last speech can take longer than its length to be sent
 _OUTPUT_DRAIN_MARGIN = 2
 
-# Seconds without speech after which the entity gets a notice
-_SILENCE_NOTICE_SECONDS = 15
-# Seconds without speech after the notice, after which the session ends
-_SILENCE_CLOSE_SECONDS = 15
-_SILENCE_NOTICE = (
-    f"Nobody spoke for {_SILENCE_NOTICE_SECONDS} seconds. Ask if the user is "
+# Seconds without speech at the start of a session after which the entity gets
+# the listening message of the consumer
+_LISTENING_MESSAGE_SECONDS = 2
+# Seconds without speech after which the entity gets a system message
+_SILENCE_MESSAGE_SECONDS = 7
+# Seconds without speech after the system message, after which the session ends
+_SILENCE_CLOSE_SECONDS = 7
+_SILENCE_MESSAGE = (
+    f"Nobody spoke for {_SILENCE_MESSAGE_SECONDS} seconds. Ask if the user is "
     "still there, or say goodbye and end the call."
 )
 _SPEECH_THRESHOLD = 0.5
 # Seconds of speech of the user that end a silence
 _SPEECH_SECONDS = 0.5
-_CHUNK_SECONDS = MS_PER_CHUNK / 1000
 
 
 class _PacedAudioOutput:
@@ -184,10 +186,13 @@ class _LiveSessionProcessor:
         self._output: _PacedAudioOutput | None = None
         self._hung_up = asyncio.Event()
         self._user_closed = False
-        self._notices: asyncio.Queue[str | None] = asyncio.Queue()
-        self._silence_seconds = 0.0
-        self._speech_seconds = 0.0
-        self._silence_noticed = False
+        self._system_messages: asyncio.Queue[str | None] = asyncio.Queue()
+        # Whole milliseconds, so the sums are exact
+        self._silence_ms = 0
+        self._speech_ms = 0
+        self._silence_message_sent = False
+        # Someone spoke in this session
+        self._spoken = False
         self._close_timeout: asyncio.Timeout | None = None
 
     @property
@@ -268,7 +273,7 @@ class _LiveSessionProcessor:
             audio_output=self._output,
             start_message=self.host.live_start_message,
             extra_system_prompt=request.conversation_extra_system_prompt,
-            notices=self._async_notices(),
+            system_messages=self._async_system_messages(),
         )
 
         @callback
@@ -332,7 +337,7 @@ class _LiveSessionProcessor:
                     _LOGGER.debug("Ending the live session after silence")
                     self.host.end_reason = END_REASON_SILENCE
                     break
-        self._notices.put_nowait(None)
+        self._system_messages.put_nowait(None)
         if self._hung_up.is_set():
             return
         # The session is closed. Nobody hears the speech that is left.
@@ -348,33 +353,39 @@ class _LiveSessionProcessor:
 
     @callback
     def _async_silence_limit_reached(self, chunk: EnhancedAudioChunk) -> bool:
-        """Count the silence and send a notice. Return if the session must end."""
+        """Count the silence and send a system message. Return if the session must end."""
         if TYPE_CHECKING:
             assert self._output is not None
         if self._output.speaking:
-            self._silence_seconds = 0.0
-            self._speech_seconds = 0.0
+            self._spoken = True
+            self._silence_ms = 0
+            self._speech_ms = 0
             return False
         if (chunk.speech_probability or 0.0) > _SPEECH_THRESHOLD:
-            self._speech_seconds += _CHUNK_SECONDS
-            if self._speech_seconds >= _SPEECH_SECONDS:
-                self._silence_seconds = 0.0
-                self._silence_noticed = False
+            self._speech_ms += MS_PER_CHUNK
+            if self._speech_ms >= _SPEECH_SECONDS * 1000:
+                self._spoken = True
+                self._silence_ms = 0
+                self._silence_message_sent = False
             return False
-        self._silence_seconds += _CHUNK_SECONDS
-        if self._silence_noticed:
-            return self._silence_seconds >= _SILENCE_CLOSE_SECONDS
-        if self._silence_seconds >= _SILENCE_NOTICE_SECONDS:
-            self._silence_noticed = True
-            self._silence_seconds = 0.0
-            self._speech_seconds = 0.0
-            self._notices.put_nowait(_SILENCE_NOTICE)
+        self._silence_ms += MS_PER_CHUNK
+        if self._silence_message_sent:
+            return self._silence_ms >= _SILENCE_CLOSE_SECONDS * 1000
+        message, seconds = _SILENCE_MESSAGE, _SILENCE_MESSAGE_SECONDS
+        if not self._spoken and self.host.live_listening_message is not None:
+            message = self.host.live_listening_message
+            seconds = _LISTENING_MESSAGE_SECONDS
+        if self._silence_ms >= seconds * 1000:
+            self._silence_message_sent = True
+            self._silence_ms = 0
+            self._speech_ms = 0
+            self._system_messages.put_nowait(message)
         return False
 
-    async def _async_notices(self) -> AsyncGenerator[str]:
-        """Yield the notices for the entity until the audio of the user ends."""
-        while (notice := await self._notices.get()) is not None:
-            yield notice
+    async def _async_system_messages(self) -> AsyncGenerator[str]:
+        """Yield the system messages for the entity until the audio of the user ends."""
+        while (message := await self._system_messages.get()) is not None:
+            yield message
 
     @callback
     def _async_hang_up(self) -> None:
