@@ -67,9 +67,9 @@ LIVE_SINGLE_COMMAND_PROMPT = (
     "If you hear no command, call the hang_up tool."
 )
 
-# Notice for the conversation entity when the user says nothing at the start of
+# System message for the conversation entity when the user says nothing at the start of
 # a live session that is for one command
-LIVE_LISTENING_NOTICE = (
+LIVE_LISTENING_MESSAGE = (
     "The user started the session and did not speak yet. Say only this, word "
     "for word, to show that you listen: Hmm?"
 )
@@ -573,9 +573,9 @@ class AssistSatelliteEntity(entity.Entity):
         # Consume system prompt in first pipeline
         extra_system_prompt = self._extra_system_prompt
         self._extra_system_prompt = None
-        live_listening_notice: str | None = None
+        live_listening_message: str | None = None
         if live and live_single_command:
-            live_listening_notice = LIVE_LISTENING_NOTICE
+            live_listening_message = LIVE_LISTENING_MESSAGE
             if extra_system_prompt is None:
                 extra_system_prompt = LIVE_SINGLE_COMMAND_PROMPT
             # The conversation entity takes no turn while the user is silent
@@ -668,7 +668,7 @@ class AssistSatelliteEntity(entity.Entity):
                         conversation_extra_system_prompt=extra_system_prompt,
                         live=live,
                         live_start_message=live_start_message,
-                        live_listening_notice=live_listening_notice,
+                        live_listening_message=live_listening_message,
                     ),
                     f"{self.entity_id}_pipeline",
                 )

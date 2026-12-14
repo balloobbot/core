@@ -1593,7 +1593,7 @@ async def test_live_single_command_prompt(
     assert kwargs["live"] is live
     assert kwargs["conversation_extra_system_prompt"] == expected_prompt
     # A session for one command shows that it listens
-    assert (kwargs["live_listening_notice"] is not None) is (
+    assert (kwargs["live_listening_message"] is not None) is (
         live and live_single_command
     )
 
