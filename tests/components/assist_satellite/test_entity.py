@@ -1561,31 +1561,6 @@ async def test_start_conversation_live_session(
 
 
 @pytest.mark.parametrize(
-    ("supported_features", "pipeline_supports_live", "expected"),
-    [
-        (AssistSatelliteEntityFeature.LIVE_SESSION, True, True),
-        (AssistSatelliteEntityFeature.LIVE_SESSION, False, False),
-        (AssistSatelliteEntityFeature.START_LIVE_SESSION, True, False),
-    ],
-)
-async def test_run_is_live_session(
-    hass: HomeAssistant,
-    init_components: ConfigEntry,
-    entity: MockAssistSatellite,
-    supported_features: AssistSatelliteEntityFeature,
-    pipeline_supports_live: bool,
-    expected: bool,
-) -> None:
-    """Test which runs that the satellite starts are live sessions."""
-    entity._attr_supported_features = supported_features
-    with patch(
-        "homeassistant.components.assist_satellite.entity.async_pipeline_supports_live",
-        return_value=pipeline_supports_live,
-    ):
-        assert entity._async_run_is_live_session() is expected
-
-
-@pytest.mark.parametrize(
     ("live", "live_single_command", "extra_system_prompt", "expected_prompt"),
     [
         (True, True, None, LIVE_SINGLE_COMMAND_PROMPT),

@@ -56,9 +56,8 @@ LIVE_ASK_QUESTION_PROMPT = (
 LIVE_SINGLE_COMMAND_PROMPT = (
     "The user started this session to give you one command or to ask one question. "
     "Do what the user asks and answer in one or two short sentences. "
-    "Then call the hang_up tool at once. This replaces the rule of the hang_up "
-    "tool to wait for a goodbye: the user does not say goodbye, and you do not "
-    "say goodbye. "
+    "Then call the hang_up tool at once. The call ends after this one answer: "
+    "the user does not say goodbye, and you do not say goodbye. "
     "Do not wait for a follow-up, and do not ask if there is something else. "
     "Keep the session open only when you need an answer from the user to do the "
     "command, for example when you must ask which device the user means. "
@@ -392,14 +391,7 @@ class AssistSatelliteEntity(entity.Entity):
 
     @callback
     def _async_starts_live_session(self) -> bool:
-        """Return whether the satellite starts a conversation as a live session."""
-        return bool(
-            (self.supported_features or 0) & AssistSatelliteEntityFeature.LIVE_SESSION
-        ) and async_pipeline_supports_live(self.hass, self._resolve_pipeline())
-
-    @callback
-    def _async_run_is_live_session(self) -> bool:
-        """Return whether a run that the satellite starts is a live session."""
+        """Return whether a conversation with the satellite is a live session."""
         return bool(
             (self.supported_features or 0) & AssistSatelliteEntityFeature.LIVE_SESSION
         ) and async_pipeline_supports_live(self.hass, self._resolve_pipeline())

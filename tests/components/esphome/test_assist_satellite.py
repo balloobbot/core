@@ -3848,13 +3848,9 @@ async def test_wake_word_live_session(
 
     satellite = get_satellite_entity(hass, mock_device.device_info.mac_address)
     assert satellite is not None
-    live_features = (
-        AssistSatelliteEntityFeature.LIVE_SESSION
-        | AssistSatelliteEntityFeature.START_LIVE_SESSION
-    )
-    assert bool(satellite.supported_features & live_features) is bool(
-        feature_flags & VoiceAssistantFeature.LIVE_SESSION
-    )
+    assert bool(
+        satellite.supported_features & AssistSatelliteEntityFeature.LIVE_SESSION
+    ) is bool(feature_flags & VoiceAssistantFeature.LIVE_SESSION)
 
     pipeline_kwargs: list[dict[str, Any]] = []
     with (
@@ -3905,6 +3901,80 @@ async def test_wake_word_live_session(
     # Announcements use the format of the media player
     assert satellite.tts_options is not None
     assert satellite.tts_options[TextToSpeechCommonOption.PREFERRED_FORMAT] == "flac"
+
+
+@pytest.mark.parametrize("end", ["stop", "disconnect", "new_run"])
+async def test_user_ends_live_session(
+    hass: HomeAssistant,
+    mock_client: APIClient,
+    mock_esphome_device: MockESPHomeDeviceType,
+    end: str,
+) -> None:
+    """Test a live session ends with its audio when the user ends it."""
+    mock_device = await mock_esphome_device(
+        mock_client=mock_client,
+        entity_info=[_LIVE_SESSION_MEDIA_PLAYER],
+        device_info={"voice_assistant_feature_flags": _LIVE_SESSION_FLAGS},
+    )
+    await hass.async_block_till_done()
+
+    satellite = get_satellite_entity(hass, mock_device.device_info.mac_address)
+    assert satellite is not None
+
+    results: list[str] = []
+    audio_ended = asyncio.Event()
+
+    async def async_pipeline_from_audio_stream(*args: Any, **kwargs: Any) -> None:
+        if results:
+            # The run that replaces the session
+            return
+        results.append("started")
+        try:
+            async for _chunk in kwargs["stt_stream"]:
+                pass
+        except asyncio.CancelledError:
+            results.append("cancelled")
+            raise
+        results.append("audio ended")
+        audio_ended.set()
+
+    with (
+        patch(
+            "homeassistant.components.assist_satellite.entity.async_pipeline_from_audio_stream",
+            new=async_pipeline_from_audio_stream,
+        ),
+        patch(
+            "homeassistant.components.assist_satellite.entity.async_pipeline_supports_live",
+            return_value=True,
+        ),
+    ):
+        await satellite.handle_pipeline_start(
+            conversation_id="",
+            flags=0,
+            audio_settings=VoiceAssistantAudioSettings(),
+            wake_word_phrase="okay nabu",
+        )
+        await satellite.handle_audio(bytes(320))
+        await asyncio.sleep(0)
+        assert results == ["started"]
+
+        if end == "stop":
+            # The device sends this for the center button and the stop word
+            await satellite.handle_pipeline_stop(abort=True)
+        elif end == "disconnect":
+            await mock_device.mock_disconnect(False)
+        else:
+            await satellite.handle_pipeline_start(
+                conversation_id="",
+                flags=0,
+                audio_settings=VoiceAssistantAudioSettings(),
+                wake_word_phrase="okay nabu",
+            )
+        async with asyncio.timeout(1):
+            await audio_ended.wait()
+        await hass.async_block_till_done()
+
+    assert results == ["started", "audio ended"]
 
 
 async def test_start_live_session(

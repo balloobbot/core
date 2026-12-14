@@ -185,6 +185,7 @@ class EsphomeAssistSatellite(
         self._active_pipeline_index = 0
         self._double_press_run = False
         self._live_session_request: _LiveSessionRequest | None = None
+        self._live_session_open = False
         self._active_audio_channel = 0
         self._audio_channel_fixed = False
         self._has_multi_channel_audio = False
@@ -426,7 +427,6 @@ class EsphomeAssistSatellite(
         if feature_flags & VoiceAssistantFeature.LIVE_SESSION:
             self._attr_supported_features |= (
                 assist_satellite.AssistSatelliteEntityFeature.LIVE_SESSION
-                | assist_satellite.AssistSatelliteEntityFeature.START_LIVE_SESSION
             )
 
         if feature_flags & VoiceAssistantFeature.MULTI_CHANNEL_AUDIO:
@@ -438,6 +438,15 @@ class EsphomeAssistSatellite(
                 self.async_set_wake_words
             )
         )
+        self.async_on_remove(
+            self._entry_data.async_subscribe_device_updated(self._async_device_updated)
+        )
+
+    @callback
+    def _async_device_updated(self) -> None:
+        """End a live session when the connection to the device is lost."""
+        if self._live_session_open and not self._entry_data.available:
+            self._stop_pipeline()
 
     @override
     async def async_will_remove_from_hass(self) -> None:
@@ -655,7 +664,11 @@ class EsphomeAssistSatellite(
     ) -> int | None:
         """Handle pipeline run request."""
         self._forward_pipeline_events = False
-        self._cancel_pipeline_request()
+        if self._live_session_open:
+            # A live session ends when its audio ends. Its run is not cancelled.
+            self._stop_pipeline()
+        else:
+            self._cancel_pipeline_request()
         self._stop_udp_server()
         audio_queue = self._audio_queue = asyncio.Queue()
 
@@ -754,8 +767,9 @@ class EsphomeAssistSatellite(
             request.started.set()
 
         live = start_stage == PipelineStage.STT and (
-            live_request is not None or self._async_run_is_live_session()
+            live_request is not None or self._async_starts_live_session()
         )
+        self._live_session_open = live
         if live:
             # A compressed stream of silence reaches the decoder of the device late
             self._attr_tts_options = {
@@ -882,7 +896,10 @@ class EsphomeAssistSatellite(
 
     async def handle_pipeline_stop(self, abort: bool) -> None:
         """Handle request for pipeline to stop."""
-        if abort:
+        if self._live_session_open:
+            # The user ended the session on the device
+            self._stop_pipeline()
+        elif abort:
             self._abort_pipeline()
         else:
             self._stop_pipeline()
@@ -892,6 +909,7 @@ class EsphomeAssistSatellite(
         self._stop_udp_server()
         self._active_pipeline_index = 0
         self._double_press_run = False
+        self._live_session_open = False
         _LOGGER.debug("Pipeline finished")
 
     async def handle_announcement_finished(
@@ -1048,7 +1066,10 @@ class EsphomeAssistSatellite(
             await super()._cancel_running_pipeline()
             return
 
-        self._cancel_pipeline_request()
+        if self._live_session_open:
+            self._stop_pipeline()
+        else:
+            self._cancel_pipeline_request()
         # A queued request can finish before the active request releases its playback state.
         pending = [
             task
