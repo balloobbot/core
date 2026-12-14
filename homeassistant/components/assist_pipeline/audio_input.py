@@ -69,6 +69,8 @@ class AudioInput:
 
     host: PipelineController
     find_command_end: bool
+    score_speech: bool = False
+    """Score each chunk for speech, also when nothing finds the end of a command."""
     audio_enhancer: AudioEnhancer | None = field(init=False, default=None)
     audio_chunking_buffer: AudioBuffer = field(
         init=False, default_factory=lambda: AudioBuffer(BYTES_PER_CHUNK)
@@ -80,7 +82,9 @@ class AudioInput:
     def __post_init__(self) -> None:
         """Initialize audio processing."""
         settings = self.host.audio_settings
-        if not self.find_command_end:
+        if self.score_speech:
+            settings = replace(settings, is_vad_enabled=True)
+        elif not self.find_command_end:
             settings = replace(settings, is_vad_enabled=False)
         if settings.needs_processor:
             self.audio_enhancer = MicroVadSpeexEnhancer(

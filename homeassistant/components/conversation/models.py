@@ -200,6 +200,14 @@ class LiveSession:
     A model can say it in other words.
     """
 
+    notices: AsyncIterable[str] | None = None
+    """Things that happen in the session and that the user did not say.
+
+    For example that nobody spoke for a time. The entity gives each notice to
+    its model, which decides what to say. It ends when the audio of the user
+    ends.
+    """
+
     def as_dict(self) -> dict[str, Any]:
         """Return the session as a dict."""
         return {
