@@ -756,6 +756,57 @@ async def test_live_session_send_error(
 
 
 @pytest.mark.usefixtures("mock_init_live_component", "mock_live_connect")
+async def test_live_session_earlier_chat_log(
+    hass: HomeAssistant, mock_live_session: MockLiveSession
+) -> None:
+    """Test that a live session marks the chat log of earlier sessions as ended."""
+    input_ended = asyncio.Event()
+
+    async def audio() -> AsyncGenerator[bytes]:
+        yield bytes(320)
+        await input_ended.wait()
+
+    session = conversation.LiveSession(
+        context=Context(),
+        conversation_id=None,
+        device_id=None,
+        satellite_id=None,
+        language="en",
+        agent_id=AGENT_ID,
+        input_format=INPUT_FORMAT,
+        audio_input=audio(),
+        audio_output=Mock(hung_up=False),
+    )
+
+    with (
+        chat_session.async_get_chat_session(
+            hass, context=session.context
+        ) as session_of_chat,
+        conversation.async_get_chat_log(hass, session_of_chat) as chat_log,
+    ):
+        chat_log.async_add_assistant_content_without_tools(
+            AssistantContent(agent_id=AGENT_ID, content="Hm?")
+        )
+        chat_log.async_add_user_content(UserContent(content="Yeah, hang up."))
+        session.conversation_id = session_of_chat.conversation_id
+        task = hass.async_create_task(conversation.async_converse_live(hass, session))
+        while not mock_live_session.send_client_content.called:
+            await asyncio.sleep(0)
+        input_ended.set()
+        async with asyncio.timeout(1):
+            await task
+
+    mock_live_session.send_client_content.assert_awaited_once_with(
+        turns=[
+            Content(role="model", parts=[Part(text="Hm?")]),
+            Content(role="user", parts=[Part(text="Yeah, hang up.")]),
+            Content(role="model", parts=[Part(text="(The session ended.)")]),
+        ],
+        turn_complete=False,
+    )
+
+
+@pytest.mark.usefixtures("mock_init_live_component", "mock_live_connect")
 async def test_live_session_system_message(
     hass: HomeAssistant, mock_live_session: MockLiveSession
 ) -> None:
