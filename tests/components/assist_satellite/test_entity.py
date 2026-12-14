@@ -1592,8 +1592,10 @@ async def test_live_single_command_prompt(
     kwargs = mock_pipeline.call_args.kwargs
     assert kwargs["live"] is live
     assert kwargs["conversation_extra_system_prompt"] == expected_prompt
-    # No question about silence in a session for one command
-    assert kwargs["live_silence_notice"] is not (live and live_single_command)
+    # A session for one command shows that it listens
+    assert (kwargs["live_listening_notice"] is not None) is (
+        live and live_single_command
+    )
 
 
 @pytest.mark.parametrize(("turn", "expected_chunks"), [(False, 0), (True, 2)])

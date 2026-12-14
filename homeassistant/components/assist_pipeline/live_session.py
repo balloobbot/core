@@ -41,6 +41,9 @@ _OUTPUT_MAX_QUEUED_SECONDS = 120
 # Seconds that the last speech can take longer than its length to be sent
 _OUTPUT_DRAIN_MARGIN = 2
 
+# Seconds without speech at the start of a session after which the entity gets
+# the listening notice of the consumer
+_LISTENING_NOTICE_SECONDS = 2
 # Seconds without speech after which the entity gets a notice
 _SILENCE_NOTICE_SECONDS = 7
 # Seconds without speech after the notice, after which the session ends
@@ -188,6 +191,8 @@ class _LiveSessionProcessor:
         self._silence_ms = 0
         self._speech_ms = 0
         self._silence_noticed = False
+        # Someone spoke in this session
+        self._spoken = False
         self._close_timeout: asyncio.Timeout | None = None
 
     @property
@@ -352,29 +357,29 @@ class _LiveSessionProcessor:
         if TYPE_CHECKING:
             assert self._output is not None
         if self._output.speaking:
+            self._spoken = True
             self._silence_ms = 0
             self._speech_ms = 0
             return False
         if (chunk.speech_probability or 0.0) > _SPEECH_THRESHOLD:
             self._speech_ms += MS_PER_CHUNK
             if self._speech_ms >= _SPEECH_SECONDS * 1000:
+                self._spoken = True
                 self._silence_ms = 0
                 self._silence_noticed = False
             return False
         self._silence_ms += MS_PER_CHUNK
         if self._silence_noticed:
             return self._silence_ms >= _SILENCE_CLOSE_SECONDS * 1000
-        if not self.host.live_silence_notice:
-            # The session ends at the same time as with a notice
-            return (
-                self._silence_ms
-                >= (_SILENCE_NOTICE_SECONDS + _SILENCE_CLOSE_SECONDS) * 1000
-            )
-        if self._silence_ms >= _SILENCE_NOTICE_SECONDS * 1000:
+        notice, seconds = _SILENCE_NOTICE, _SILENCE_NOTICE_SECONDS
+        if not self._spoken and self.host.live_listening_notice is not None:
+            notice = self.host.live_listening_notice
+            seconds = _LISTENING_NOTICE_SECONDS
+        if self._silence_ms >= seconds * 1000:
             self._silence_noticed = True
             self._silence_ms = 0
             self._speech_ms = 0
-            self._notices.put_nowait(_SILENCE_NOTICE)
+            self._notices.put_nowait(notice)
         return False
 
     async def _async_notices(self) -> AsyncGenerator[str]:

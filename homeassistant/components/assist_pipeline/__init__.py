@@ -131,15 +131,16 @@ async def async_pipeline_from_audio_stream(
     conversation_extra_system_prompt: str | None = None,
     live: bool = False,
     live_start_message: str | None = None,
-    live_silence_notice: bool = True,
+    live_listening_notice: str | None = None,
 ) -> None:
     """Create an audio pipeline from an audio stream.
 
     A live run is one session with the conversation entity of the pipeline: the
     audio of the user and of the entity stay open until the session ends. With
     live_start_message, the entity says that message first. The run ends when
-    nobody speaks for a time. With live_silence_notice, the entity gets a
-    notice first, so it can ask if the user is still there.
+    nobody speaks for a time. The entity gets a notice first, so it can ask if
+    the user is still there. With live_listening_notice, the entity gets that
+    notice when nobody speaks in the first seconds of the session.
 
     Raises PipelineNotFound if no pipeline is found.
     """
@@ -168,7 +169,7 @@ async def async_pipeline_from_audio_stream(
                 audio_settings=audio_settings or AudioSettings(),
                 live=live,
                 live_start_message=live_start_message,
-                live_silence_notice=live_silence_notice,
+                live_listening_notice=live_listening_notice,
             ),
         )
         await pipeline_input.execute(validate=True)
