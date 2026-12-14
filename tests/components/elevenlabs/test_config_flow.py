@@ -21,6 +21,7 @@ from homeassistant.components.elevenlabs.const import (
     CONF_STYLE,
     CONF_USE_SPEAKER_BOOST,
     CONF_VOICE,
+    DEFAULT_LLM,
     DEFAULT_SIMILARITY,
     DEFAULT_STABILITY,
     DEFAULT_STT_MODEL,
@@ -487,6 +488,7 @@ async def test_conversation_subentry(
         CONF_PROMPT: llm.DEFAULT_INSTRUCTIONS_PROMPT,
         CONF_LLM_HASS_API: [llm.LLM_API_ASSIST],
         CONF_VOICE: "voice1",
+        CONF_LLM: DEFAULT_LLM,
     }
     # A checkpoint of a model is not offered
     assert schema[CONF_LLM].config["options"] == ["gemini-3.5-flash", "gpt-5-mini"]

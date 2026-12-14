@@ -12,7 +12,7 @@ from typing import Any, Literal, override
 import aiohttp
 from elevenlabs import AsyncElevenLabs
 from elevenlabs.core import ApiError
-from elevenlabs.types import ToolRequestModel
+from elevenlabs.types import ConversationalConfig, ToolRequestModel
 from httpx2 import HTTPError
 import probatio
 
@@ -29,6 +29,7 @@ from homeassistant.helpers.json import json_dumps, json_dumps_sorted
 from homeassistant.helpers.storage import Store
 
 from . import ElevenLabsConfigEntry
+from .agent import VARIABLE_START_MESSAGE
 from .const import (
     CONF_AGENT_ID,
     CONF_LLM,
@@ -133,9 +134,10 @@ def _format_tool(
 class ElevenLabsTools:
     """Client tools in the ElevenLabs workspace for the LLM tools of Home Assistant.
 
-    A conversation cannot define tools. It selects tools that exist in the
-    workspace by their ID. So each LLM tool gets one client tool in the
-    workspace, which is updated when the definition of the LLM tool changes.
+    A conversation cannot define tools. It selects tools of its agent by
+    their ID. So each LLM tool gets one client tool in the workspace, which is
+    updated when the definition of the LLM tool changes. The tools that a
+    conversation selects are attached to the agent first.
     """
 
     def __init__(self, hass: HomeAssistant, entry: ElevenLabsConfigEntry) -> None:
@@ -147,15 +149,20 @@ class ElevenLabsTools:
         )
         self._tools: dict[str, dict[str, str]] | None = None
         self._changed = False
+        # Agent ID -> IDs of the tools that this instance attached to the agent
+        self._attached: dict[str, set[str]] = {}
         self._lock = asyncio.Lock()
 
-    async def async_get_ids(self, llm_api: llm.APIInstance) -> list[str]:
-        """Return the IDs of the client tools for the tools of an LLM API."""
+    async def async_get_ids(self, llm_api: llm.APIInstance, agent_id: str) -> list[str]:
+        """Return the IDs of the client tools for the tools of an LLM API.
+
+        The agent can use the tools when this returns.
+        """
         async with self._lock:
             if self._tools is None:
                 self._tools = await self._store.async_load() or {}
             try:
-                return list(
+                tool_ids = list(
                     await asyncio.gather(
                         *(
                             self._async_get_id(tool, llm_api.custom_serializer)
@@ -168,6 +175,20 @@ class ElevenLabsTools:
                 if self._changed:
                     self._changed = False
                     await self._store.async_save(self._tools)
+
+            attached = self._attached.get(agent_id, set())
+            if not attached.issuperset(tool_ids):
+                # ElevenLabs refuses a conversation that selects a tool that
+                # is not attached to its agent
+                attached = attached.union(tool_ids)
+                await self._client.conversational_ai.agents.update(
+                    agent_id,
+                    conversation_config=ConversationalConfig.model_validate(
+                        {"agent": {"prompt": {"tool_ids": sorted(attached)}}}
+                    ),
+                )
+                self._attached[agent_id] = attached
+            return tool_ids
 
     async def _async_get_id(
         self, tool: llm.Tool, custom_serializer: Callable[[Any], Any] | None
@@ -188,6 +209,8 @@ class ElevenLabsTools:
                 if err.status_code != HTTPStatus.NOT_FOUND:
                     raise
                 # The tool was deleted from the workspace
+                for attached in self._attached.values():
+                    attached.discard(known["id"])
             else:
                 known["hash"] = config_hash
                 self._changed = True
@@ -274,7 +297,9 @@ class ElevenLabsConversationEntity(conversation.ConversationEntity):
         client = self._entry.runtime_data.client
         try:
             tool_ids = (
-                await self._tools.async_get_ids(chat_log.llm_api)
+                await self._tools.async_get_ids(
+                    chat_log.llm_api, options[CONF_AGENT_ID]
+                )
                 if chat_log.llm_api
                 else []
             )
@@ -325,9 +350,6 @@ class ElevenLabsConversationEntity(conversation.ConversationEntity):
             prompt["llm"] = model
 
         agent: dict[str, Any] = {"prompt": prompt}
-        if session.start_message:
-            # The agent says its first message word for word
-            agent["first_message"] = session.start_message
         language = session.language.split("-")[0].lower()
         if language not in (MATCH_ALL, DEFAULT_LANGUAGE):
             agent["language"] = language
@@ -338,6 +360,9 @@ class ElevenLabsConversationEntity(conversation.ConversationEntity):
                 "agent": agent,
                 "tts": {"voice_id": options[CONF_VOICE]},
             },
+            # The agent says its first message word for word. ElevenLabs
+            # refuses a conversation without the variable
+            "dynamic_variables": {VARIABLE_START_MESSAGE: session.start_message or ""},
         }
 
 
@@ -426,7 +451,7 @@ class _LiveSession:
     async def _async_send_audio(
         self, websocket: aiohttp.ClientWebSocketResponse, pcm_format: ffmpeg.PcmFormat
     ) -> None:
-        """Send the audio of the user until it ends."""
+        """Send the audio of the user, and silence after it ended."""
         try:
             bytes_per_chunk = (
                 pcm_format.sample_rate
@@ -449,6 +474,12 @@ class _LiveSession:
                     del buffer[:bytes_per_chunk]
         finally:
             self._input_ended.set()
+
+        # ElevenLabs does not complete a response without audio of the user
+        silence = base64.b64encode(bytes(bytes_per_chunk)).decode()
+        while True:
+            await websocket.send_json({"user_audio_chunk": silence})
+            await asyncio.sleep(MS_PER_AUDIO_CHUNK / 1000)
 
     def _async_input_audio(self, pcm_format: ffmpeg.PcmFormat) -> AsyncIterable[bytes]:
         """Return the audio of the user in the format that the agent expects."""
@@ -521,7 +552,10 @@ class _LiveSession:
 
         elif message_type == "user_transcript":
             event = message["user_transcription_event"]
-            if transcript := event["user_transcript"].strip():
+            # The transcript is "..." when the user said nothing and the
+            # agent speaks again
+            transcript = event["user_transcript"].strip()
+            if transcript.strip(" .…"):
                 self._chat_log.async_add_user_content(
                     conversation.UserContent(content=transcript)
                 )

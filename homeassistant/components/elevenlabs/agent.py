@@ -10,7 +10,17 @@ AGENT_AUDIO_FORMAT = "pcm_16000"
 # Seconds. The API default of 10 minutes is short for a phone call
 AGENT_MAX_DURATION = 3600
 
+# Dynamic variable of the agent with the first message of a live session
+VARIABLE_START_MESSAGE = "start_message"
+
 AGENT_CONVERSATION_CONFIG = {
+    "agent": {
+        # ElevenLabs refuses an override of the first message, also when the
+        # agent allows it. A dynamic variable works. The agent waits for the
+        # user when the variable is empty
+        "first_message": "{{start_message}}",
+        "dynamic_variables": {"dynamic_variable_placeholders": {"start_message": ""}},
+    },
     "asr": {"user_input_audio_format": AGENT_AUDIO_FORMAT},
     "tts": {"agent_output_audio_format": AGENT_AUDIO_FORMAT},
     "conversation": {
@@ -37,7 +47,6 @@ AGENT_PLATFORM_SETTINGS = {
     "overrides": {
         "conversation_config_override": {
             "agent": {
-                "first_message": True,
                 "language": True,
                 "prompt": {"prompt": True, "llm": True, "tool_ids": True},
             },

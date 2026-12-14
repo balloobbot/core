@@ -20,6 +20,8 @@ def tools_storage_key(entry_id: str) -> str:
     return f"{DOMAIN}.{entry_id}.tools"
 
 
+# The LLM that ElevenLabs gives a new agent did not call the tool to hang up
+DEFAULT_LLM = "gemini-3.5-flash"
 DEFAULT_TTS_MODEL = "eleven_multilingual_v2"
 DEFAULT_STABILITY = 0.5
 DEFAULT_SIMILARITY = 0.75

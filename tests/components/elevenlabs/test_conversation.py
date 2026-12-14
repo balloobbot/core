@@ -437,7 +437,10 @@ async def test_live_session(
     assert initiation["type"] == "conversation_initiation_client_data"
     override = initiation["conversation_config_override"]
     assert override["tts"] == {"voice_id": "voice2"}
-    assert override["agent"]["first_message"] == "Hello, how can I help?"
+    assert "first_message" not in override["agent"]
+    assert initiation["dynamic_variables"] == {
+        "start_message": "Hello, how can I help?"
+    }
     assert "language" not in override["agent"]
     prompt = override["agent"]["prompt"]
     assert "llm" not in prompt
@@ -490,6 +493,8 @@ async def test_live_session(
     # Speech from before the interruption that arrives after it
     mock_websocket.agent_audio(b"a time", 4)
     mock_websocket.user_transcript("Stop.")
+    # The user said nothing for some time and the agent speaks again
+    mock_websocket.user_transcript("...")
     mock_websocket.agent_audio(b"okay", 5)
     mock_websocket.agent_response("Okay.")
     mock_websocket.agent_response_complete()
@@ -568,9 +573,10 @@ async def test_options(
     start_session(audio, language="nl-NL")
     await _wait_for(lambda: mock_websocket.sent)
 
+    # Without a start message, the agent waits for the user
+    assert mock_websocket.sent[0]["dynamic_variables"] == {"start_message": ""}
     agent = mock_websocket.sent[0]["conversation_config_override"]["agent"]
     assert agent["language"] == "nl"
-    assert "first_message" not in agent
     assert agent["prompt"]["llm"] == "gemini-3.5-flash"
     assert agent["prompt"]["prompt"].endswith(
         "\n\nThe conversation with the user so far:\nUser: Hi.\nYou: Hello."
@@ -665,6 +671,13 @@ async def test_tools_are_reused(
 ) -> None:
     """Test a tool in the workspace is reused, and updated when it changes."""
     tools = mock_client.conversational_ai.tools
+    update_agent = mock_client.conversational_ai.agents.update
+
+    def attached_tool_ids() -> list[str]:
+        """Return the tools that the last update attached to the agent."""
+        assert update_agent.await_args.args == ("agent_1",)
+        config = update_agent.await_args.kwargs["conversation_config"]
+        return config.agent.prompt.tool_ids
 
     async def hold_session() -> None:
         mock_websocket.sent.clear()
@@ -677,11 +690,15 @@ async def test_tools_are_reused(
 
     await hold_session()
     assert tools.create.await_count == 1
+    # A conversation can only select tools of its agent
+    assert update_agent.await_count == 1
+    assert attached_tool_ids() == ["tool_hang_up_1"]
 
     # The same tool: no request
     await hold_session()
     assert tools.create.await_count == 1
     tools.update.assert_not_awaited()
+    assert update_agent.await_count == 1
     prompt = mock_websocket.sent[0]["conversation_config_override"]["agent"]["prompt"]
     assert prompt["tool_ids"] == ["tool_hang_up_1"]
 
@@ -691,6 +708,7 @@ async def test_tools_are_reused(
         await hold_session()
     assert tools.create.await_count == 1
     tools.update.assert_awaited_once()
+    assert update_agent.await_count == 1
     assert tools.update.await_args.args == ("tool_hang_up_1",)
     assert (
         tools.update.await_args.kwargs["request"].tool_config.description
@@ -708,6 +726,8 @@ async def test_tools_are_reused(
     assert tools.create.await_count == 2
     prompt = mock_websocket.sent[0]["conversation_config_override"]["agent"]["prompt"]
     assert prompt["tool_ids"] == ["tool_hang_up_2"]
+    assert update_agent.await_count == 2
+    assert attached_tool_ids() == ["tool_hang_up_2"]
 
 
 async def test_input_ends(
@@ -740,9 +760,11 @@ async def test_input_ends_during_response(
     mock_websocket.agent_audio(b"one", 1)
     await _wait_for(lambda: audio.written)
 
+    assert mock_websocket.sent_audio == []
     audio.end_input()
-    for _ in range(10):
-        await asyncio.sleep(0)
+    # ElevenLabs needs audio to complete the response: the session sends silence
+    await _wait_for(lambda: mock_websocket.sent_audio)
+    assert mock_websocket.sent_audio[0] == CHUNK
     assert not task.done()
 
     mock_websocket.agent_audio(b"two", 2)

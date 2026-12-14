@@ -49,6 +49,7 @@ from .const import (
     CONF_STYLE,
     CONF_USE_SPEAKER_BOOST,
     CONF_VOICE,
+    DEFAULT_LLM,
     DEFAULT_SIMILARITY,
     DEFAULT_STABILITY,
     DEFAULT_STT_AUTO_LANGUAGE,
@@ -350,6 +351,7 @@ class ConversationSubentryFlowHandler(ConfigSubentryFlow):
         self.options = {
             CONF_PROMPT: llm.DEFAULT_INSTRUCTIONS_PROMPT,
             CONF_LLM_HASS_API: [llm.LLM_API_ASSIST],
+            CONF_LLM: DEFAULT_LLM,
         }
         if voice := self._get_entry().options.get(CONF_VOICE):
             self.options[CONF_VOICE] = voice
