@@ -55,21 +55,6 @@ async def async_setup_entry(
     wake_words_added = False
 
     @callback
-    def _async_remove_wake_word_selects() -> None:
-        """Remove the wake word selects of a device that has no wake words."""
-        nonlocal wake_words_added
-        wake_words_added = False
-        assert entry_data.device_info is not None
-        mac_address = entry_data.device_info.mac_address
-        ent_reg = er.async_get(hass)
-        for index in range(VOICE_ASSISTANT_SELECT_COUNT):
-            key = indexed_select_key(WAKE_WORD_SELECT_KEY, index)
-            if entity_id := ent_reg.async_get_entity_id(
-                Platform.SELECT, DOMAIN, f"{mac_address}-{key}"
-            ):
-                ent_reg.async_remove(entity_id)
-
-    @callback
     def _async_add_voice_assistant_selects() -> None:
         """Add the voice assistant selects while the device offers one."""
         nonlocal added, wake_words_added
@@ -88,13 +73,24 @@ async def async_setup_entry(
         """Add the wake word selects while the device has wake words."""
         nonlocal wake_words_added
         if not config.available_wake_words or config.max_active_wake_words < 1:
-            _async_remove_wake_word_selects()
-        elif not wake_words_added:
-            wake_words_added = True
-            async_add_entities(
-                EsphomeAssistSatelliteWakeWordSelect(entry_data, config, index=index)
-                for index in range(VOICE_ASSISTANT_SELECT_COUNT)
-            )
+            wake_words_added = False
+            assert entry_data.device_info is not None
+            mac_address = entry_data.device_info.mac_address
+            ent_reg = er.async_get(hass)
+            for index in range(VOICE_ASSISTANT_SELECT_COUNT):
+                key = indexed_select_key(WAKE_WORD_SELECT_KEY, index)
+                if entity_id := ent_reg.async_get_entity_id(
+                    Platform.SELECT, DOMAIN, f"{mac_address}-{key}"
+                ):
+                    ent_reg.async_remove(entity_id)
+            return
+        if wake_words_added:
+            return
+        wake_words_added = True
+        async_add_entities(
+            EsphomeAssistSatelliteWakeWordSelect(entry_data, config, index=index)
+            for index in range(VOICE_ASSISTANT_SELECT_COUNT)
+        )
 
     _async_add_voice_assistant_selects()
     entry.async_on_unload(
