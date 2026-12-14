@@ -9,6 +9,9 @@ from pytest_homeassistant.typing import ClientSessionGenerator, WebSocketGenerat
 
 from homeassistant.components import assist_pipeline, conversation, stt, tts
 from homeassistant.components.assist_pipeline import PipelineEventType
+from homeassistant.components.assist_pipeline.pipeline import (
+    async_get_conversation_entity_pipelines,
+)
 from homeassistant.core import Context, HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import llm
@@ -393,6 +396,23 @@ async def test_pipeline_supports_live(
     assert not assist_pipeline.async_pipeline_supports_live(
         hass, "conversation.not_there"
     )
+
+
+@pytest.mark.usefixtures("init_audio_agent")
+async def test_pipeline_of_live_only_entity(
+    hass: HomeAssistant, mock_audio_agent: MockAudioConversationEntity
+) -> None:
+    """Test that an entity that only supports live sessions has a pipeline."""
+    mock_audio_agent._attr_supported_features = (
+        conversation.ConversationEntityFeature.LIVE
+    )
+
+    pipelines = async_get_conversation_entity_pipelines(hass)
+
+    assert [pipeline.id for pipeline in pipelines] == [AUDIO_AGENT_ID]
+    assert pipelines[0].stt_engine is None
+    assert pipelines[0].tts_engine is None
+    assert assist_pipeline.async_pipeline_supports_live(hass, AUDIO_AGENT_ID)
 
 
 async def test_live_session_websocket(
