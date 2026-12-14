@@ -55,6 +55,10 @@ LIVE_START_MESSAGE_PROMPT = (
 # Input that gives the model a system message of the session
 LIVE_SYSTEM_MESSAGE_PROMPT = "Notice, not said by the user: {message}"
 
+# Turn of the model after the chat log of earlier sessions. Without it, the model
+# acts again on the last request of the user, for example a request to hang up.
+LIVE_HISTORY_END = "(The session ended.)"
+
 # Google recommends chunks of 20 to 40 ms; the pipeline sends 10 ms
 MS_PER_AUDIO_CHUNK = 40
 
@@ -623,6 +627,9 @@ class _LiveSession:
     async def async_run(self, connection: AsyncSession) -> None:
         """Hold the session until the input ends and the model is done."""
         if history := _history_turns(self._chat_log.content[1:]):
+            history.append(
+                Content(role="model", parts=[Part.from_text(text=LIVE_HISTORY_END)])
+            )
             await connection.send_client_content(turns=history, turn_complete=False)
         self._session.audio_output.async_start(LIVE_OUTPUT_FORMAT)
         if start_message := self._session.start_message:
