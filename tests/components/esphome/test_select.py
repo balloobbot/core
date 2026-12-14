@@ -5,6 +5,7 @@ from unittest.mock import call
 from aioesphomeapi import APIClient, SelectInfo, SelectState, VoiceAssistantFeature
 import pytest
 
+from homeassistant.components.assist_pipeline import indexed_select_key
 from homeassistant.components.assist_satellite import (
     AssistSatelliteConfiguration,
     AssistSatelliteWakeWord,
@@ -12,14 +13,16 @@ from homeassistant.components.assist_satellite import (
 from homeassistant.components.esphome.const import (
     DOMAIN,
     NO_WAKE_WORD,
+    VOICE_ASSISTANT_SELECT_COUNT,
     VOICE_ASSISTANT_SELECT_KEYS,
+    WAKE_WORD_SELECT_KEY,
 )
 from homeassistant.components.select import (
     DOMAIN as SELECT_DOMAIN,
     SelectService,
     SelectServiceArgument,
 )
-from homeassistant.const import STATE_UNAVAILABLE, Platform, TargetKey
+from homeassistant.const import Platform, TargetKey
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 
@@ -30,6 +33,33 @@ from .conftest import (
     reconnect_with_updated_entity_info,
 )
 
+# The satellite only asks a device that announces for its wake words
+WAKE_WORD_FLAGS = VoiceAssistantFeature.VOICE_ASSISTANT | VoiceAssistantFeature.ANNOUNCE
+WAKE_WORD_SELECT_KEYS = tuple(
+    indexed_select_key(WAKE_WORD_SELECT_KEY, index)
+    for index in range(VOICE_ASSISTANT_SELECT_COUNT)
+)
+WAKE_WORD_ENTITY_IDS = ("select.test_wake_word", "select.test_wake_word_2")
+
+
+def _config_with_wake_words() -> AssistSatelliteConfiguration:
+    """Return the configuration of a device that has wake words."""
+    return AssistSatelliteConfiguration(
+        available_wake_words=[
+            AssistSatelliteWakeWord("okay_nabu", "Okay Nabu", ["en"]),
+            AssistSatelliteWakeWord("hey_jarvis", "Hey Jarvis", ["en"]),
+        ],
+        active_wake_words=["okay_nabu"],
+        max_active_wake_words=1,
+    )
+
+
+def _config_without_wake_words() -> AssistSatelliteConfiguration:
+    """Return the configuration of a device that has no wake words."""
+    return AssistSatelliteConfiguration(
+        available_wake_words=[], active_wake_words=[], max_active_wake_words=0
+    )
+
 
 async def test_voice_assistant_select_keys_match_the_entities(
     hass: HomeAssistant,
@@ -38,11 +68,12 @@ async def test_voice_assistant_select_keys_match_the_entities(
     mock_esphome_device: MockESPHomeDeviceType,
 ) -> None:
     """Test VOICE_ASSISTANT_SELECT_KEYS names every select the platform builds."""
+    mock_client.get_voice_assistant_configuration.return_value = (
+        _config_with_wake_words()
+    )
     device = await mock_esphome_device(
         mock_client=mock_client,
-        device_info={
-            "voice_assistant_feature_flags": VoiceAssistantFeature.VOICE_ASSISTANT
-        },
+        device_info={"voice_assistant_feature_flags": WAKE_WORD_FLAGS},
     )
     await hass.async_block_till_done()
 
@@ -112,6 +143,9 @@ async def test_selects_added_when_a_voice_assistant_appears(
     entity_info = [
         SelectInfo(object_id="myselect", key=1, name="my select", options=["a", "b"])
     ]
+    mock_client.get_voice_assistant_configuration.return_value = (
+        _config_with_wake_words()
+    )
     device = await mock_esphome_device(
         mock_client=mock_client,
         entity_info=entity_info,
@@ -126,9 +160,7 @@ async def test_selects_added_when_a_voice_assistant_appears(
         hass,
         device,
         entity_info,
-        device_info={
-            "voice_assistant_feature_flags": VoiceAssistantFeature.VOICE_ASSISTANT
-        },
+        device_info={"voice_assistant_feature_flags": WAKE_WORD_FLAGS},
     )
 
     for entity_id in (
@@ -182,7 +214,10 @@ async def test_selects_restored_when_a_voice_assistant_returns(
     entity_info = [
         SelectInfo(object_id="myselect", key=1, name="my select", options=["a", "b"])
     ]
-    flags = VoiceAssistantFeature.VOICE_ASSISTANT
+    flags = WAKE_WORD_FLAGS
+    mock_client.get_voice_assistant_configuration.return_value = (
+        _config_with_wake_words()
+    )
     device = await mock_esphome_device(
         mock_client=mock_client,
         entity_info=entity_info,
@@ -222,13 +257,14 @@ async def test_selects_removed_when_a_voice_assistant_goes_away(
     entity_info = [
         SelectInfo(object_id="myselect", key=1, name="my select", options=["a", "b"])
     ]
+    mock_client.get_voice_assistant_configuration.return_value = (
+        _config_with_wake_words()
+    )
     device = await mock_esphome_device(
         mock_client=mock_client,
         entity_info=entity_info,
         states=[SelectState(key=1, state="a")],
-        device_info={
-            "voice_assistant_feature_flags": VoiceAssistantFeature.VOICE_ASSISTANT
-        },
+        device_info={"voice_assistant_feature_flags": WAKE_WORD_FLAGS},
     )
     await hass.async_block_till_done()
 
@@ -289,24 +325,38 @@ async def test_vad_sensitivity_select(
     assert state.state == "default"
 
 
-@pytest.mark.usefixtures("mock_voice_assistant_v1_entry")
-async def test_wake_word_select(
+async def test_no_wake_word_selects_when_the_device_does_not_announce(
     hass: HomeAssistant,
+    entity_registry: er.EntityRegistry,
+    mock_client: APIClient,
+    mock_esphome_device: MockESPHomeDeviceType,
 ) -> None:
-    """Test that wake word select is unavailable initially."""
-    state = hass.states.get("select.test_wake_word")
-    assert state is not None
-    assert state.state == STATE_UNAVAILABLE
+    """Test a device that is never asked for wake words has no wake word selects.
 
+    The selects that an earlier run left in the registry go too.
+    """
+    mac_address = "11:22:33:44:55:AA"
+    for key in WAKE_WORD_SELECT_KEYS:
+        entity_registry.async_get_or_create(
+            Platform.SELECT, DOMAIN, f"{mac_address}-{key}"
+        )
 
-@pytest.mark.usefixtures("mock_voice_assistant_v1_entry")
-async def test_secondary_wake_word_select(
-    hass: HomeAssistant,
-) -> None:
-    """Test that secondary wake word select is unavailable initially."""
-    state = hass.states.get("select.test_wake_word_2")
-    assert state is not None
-    assert state.state == STATE_UNAVAILABLE
+    await mock_esphome_device(
+        mock_client=mock_client,
+        device_info={
+            "voice_assistant_feature_flags": VoiceAssistantFeature.VOICE_ASSISTANT
+        },
+    )
+    await hass.async_block_till_done()
+
+    mock_client.get_voice_assistant_configuration.assert_not_called()
+    assert hass.states.get("select.test_assistant") is not None
+    for key in WAKE_WORD_SELECT_KEYS:
+        assert not entity_registry.async_get_entity_id(
+            Platform.SELECT, DOMAIN, f"{mac_address}-{key}"
+        ), key
+    for entity_id in WAKE_WORD_ENTITY_IDS:
+        assert hass.states.get(entity_id) is None, entity_id
 
 
 async def test_select_generic_entity(
@@ -349,10 +399,11 @@ async def test_select_generic_entity(
 
 async def test_wake_word_select_no_wake_words(
     hass: HomeAssistant,
+    entity_registry: er.EntityRegistry,
     mock_client: APIClient,
     mock_esphome_device: MockESPHomeDeviceType,
 ) -> None:
-    """Test wake word select is unavailable when there are no available wake word."""
+    """Test there are no wake word selects when there are no available wake words."""
     device_config = AssistSatelliteConfiguration(
         available_wake_words=[],
         active_wake_words=[],
@@ -373,19 +424,18 @@ async def test_wake_word_select_no_wake_words(
     assert satellite is not None
     assert not satellite.async_get_configuration().available_wake_words
 
-    # Selects should be unavailable
-    for entity_id in ("select.test_wake_word", "select.test_wake_word_2"):
-        state = hass.states.get(entity_id)
-        assert state is not None
-        assert state.state == STATE_UNAVAILABLE
+    for entity_id in WAKE_WORD_ENTITY_IDS:
+        assert hass.states.get(entity_id) is None, entity_id
+        assert entity_registry.async_get(entity_id) is None, entity_id
 
 
 async def test_wake_word_select_zero_max_wake_words(
     hass: HomeAssistant,
+    entity_registry: er.EntityRegistry,
     mock_client: APIClient,
     mock_esphome_device: MockESPHomeDeviceType,
 ) -> None:
-    """Test wake word select is unavailable max wake words is zero."""
+    """Test there are no wake word selects when max wake words is zero."""
     device_config = AssistSatelliteConfiguration(
         available_wake_words=[
             AssistSatelliteWakeWord("okay_nabu", "Okay Nabu", ["en"]),
@@ -408,11 +458,9 @@ async def test_wake_word_select_zero_max_wake_words(
     assert satellite is not None
     assert satellite.async_get_configuration().max_active_wake_words == 0
 
-    # Selects should be unavailable
-    for entity_id in ("select.test_wake_word", "select.test_wake_word_2"):
-        state = hass.states.get(entity_id)
-        assert state is not None
-        assert state.state == STATE_UNAVAILABLE
+    for entity_id in WAKE_WORD_ENTITY_IDS:
+        assert hass.states.get(entity_id) is None, entity_id
+        assert entity_registry.async_get(entity_id) is None, entity_id
 
 
 async def test_wake_word_select_no_active_wake_words(
@@ -488,3 +536,166 @@ async def test_wake_word_select_first_active_wake_word(
     state_2 = hass.states.get("select.test_wake_word_2")
     assert state_2 is not None
     assert state_2.state == NO_WAKE_WORD
+
+
+async def test_wake_word_selects_removed_from_registry_without_wake_words(
+    hass: HomeAssistant,
+    entity_registry: er.EntityRegistry,
+    mock_client: APIClient,
+    mock_esphome_device: MockESPHomeDeviceType,
+) -> None:
+    """Test selects left by an earlier run go when the device has no wake words."""
+    mac_address = "11:22:33:44:55:AA"
+    for key in WAKE_WORD_SELECT_KEYS:
+        entity_registry.async_get_or_create(
+            Platform.SELECT, DOMAIN, f"{mac_address}-{key}"
+        )
+    mock_client.get_voice_assistant_configuration.return_value = (
+        _config_without_wake_words()
+    )
+
+    await mock_esphome_device(
+        mock_client=mock_client,
+        device_info={"voice_assistant_feature_flags": WAKE_WORD_FLAGS},
+    )
+    await hass.async_block_till_done()
+
+    for key in WAKE_WORD_SELECT_KEYS:
+        assert not entity_registry.async_get_entity_id(
+            Platform.SELECT, DOMAIN, f"{mac_address}-{key}"
+        ), key
+    # The other voice assistant selects stay
+    assert hass.states.get("select.test_assistant") is not None
+
+
+async def test_wake_word_selects_kept_in_registry_without_configuration(
+    hass: HomeAssistant,
+    entity_registry: er.EntityRegistry,
+    mock_client: APIClient,
+    mock_esphome_device: MockESPHomeDeviceType,
+) -> None:
+    """Test selects stay in the registry when the device does not answer.
+
+    Without a configuration it is not known whether the device has wake words.
+    """
+    mac_address = "11:22:33:44:55:AA"
+    for key in WAKE_WORD_SELECT_KEYS:
+        entity_registry.async_get_or_create(
+            Platform.SELECT, DOMAIN, f"{mac_address}-{key}"
+        )
+    mock_client.get_voice_assistant_configuration.side_effect = TimeoutError
+
+    await mock_esphome_device(
+        mock_client=mock_client,
+        device_info={"voice_assistant_feature_flags": WAKE_WORD_FLAGS},
+    )
+    await hass.async_block_till_done()
+
+    for key in WAKE_WORD_SELECT_KEYS:
+        assert entity_registry.async_get_entity_id(
+            Platform.SELECT, DOMAIN, f"{mac_address}-{key}"
+        ), key
+
+
+async def test_wake_word_selects_added_when_wake_words_arrive(
+    hass: HomeAssistant,
+    mock_client: APIClient,
+    mock_esphome_device: MockESPHomeDeviceType,
+) -> None:
+    """Test the wake word selects are added when a device gains wake words."""
+    mock_client.get_voice_assistant_configuration.return_value = (
+        _config_without_wake_words()
+    )
+    device = await mock_esphome_device(
+        mock_client=mock_client,
+        device_info={"voice_assistant_feature_flags": WAKE_WORD_FLAGS},
+    )
+    await hass.async_block_till_done()
+    for entity_id in WAKE_WORD_ENTITY_IDS:
+        assert hass.states.get(entity_id) is None, entity_id
+
+    # A firmware update makes the device reconnect with a new configuration
+    mock_client.get_voice_assistant_configuration.return_value = (
+        _config_with_wake_words()
+    )
+    await reconnect_with_updated_entity_info(hass, device, [])
+
+    state = hass.states.get("select.test_wake_word")
+    assert state is not None
+    assert state.state == "Okay Nabu"
+    assert state.attributes["options"] == [NO_WAKE_WORD, "Hey Jarvis", "Okay Nabu"]
+    state_2 = hass.states.get("select.test_wake_word_2")
+    assert state_2 is not None
+    assert state_2.state == NO_WAKE_WORD
+
+
+async def test_wake_word_selects_removed_when_wake_words_go_away(
+    hass: HomeAssistant,
+    entity_registry: er.EntityRegistry,
+    mock_client: APIClient,
+    mock_esphome_device: MockESPHomeDeviceType,
+) -> None:
+    """Test the wake word selects go when a device loses its wake words."""
+    mock_client.get_voice_assistant_configuration.return_value = (
+        _config_with_wake_words()
+    )
+    device = await mock_esphome_device(
+        mock_client=mock_client,
+        device_info={"voice_assistant_feature_flags": WAKE_WORD_FLAGS},
+    )
+    await hass.async_block_till_done()
+    assert hass.states.get("select.test_wake_word").state == "Okay Nabu"
+
+    mock_client.get_voice_assistant_configuration.return_value = (
+        _config_without_wake_words()
+    )
+    await reconnect_with_updated_entity_info(hass, device, [])
+
+    for entity_id in WAKE_WORD_ENTITY_IDS:
+        assert hass.states.get(entity_id) is None, entity_id
+        assert entity_registry.async_get(entity_id) is None, entity_id
+    assert not device.entry.runtime_data.assist_satellite_wake_words
+    assert hass.states.get("select.test_assistant") is not None
+
+    # The selects come back with the wake words
+    mock_client.get_voice_assistant_configuration.return_value = (
+        _config_with_wake_words()
+    )
+    await reconnect_with_updated_entity_info(hass, device, [])
+
+    assert hass.states.get("select.test_wake_word").state == "Okay Nabu"
+    assert hass.states.get("select.test_wake_word_2").state == NO_WAKE_WORD
+
+
+async def test_wake_word_selects_updated_when_wake_words_change(
+    hass: HomeAssistant,
+    mock_client: APIClient,
+    mock_esphome_device: MockESPHomeDeviceType,
+) -> None:
+    """Test the wake word selects follow a device that changes its wake words."""
+    mock_client.get_voice_assistant_configuration.return_value = (
+        _config_with_wake_words()
+    )
+    device = await mock_esphome_device(
+        mock_client=mock_client,
+        device_info={"voice_assistant_feature_flags": WAKE_WORD_FLAGS},
+    )
+    await hass.async_block_till_done()
+    assert hass.states.get("select.test_wake_word").state == "Okay Nabu"
+
+    mock_client.get_voice_assistant_configuration.return_value = (
+        AssistSatelliteConfiguration(
+            available_wake_words=[
+                AssistSatelliteWakeWord("hey_mycroft", "Hey Mycroft", ["en"]),
+            ],
+            active_wake_words=[],
+            max_active_wake_words=1,
+        )
+    )
+    await reconnect_with_updated_entity_info(hass, device, [])
+
+    for entity_id in WAKE_WORD_ENTITY_IDS:
+        state = hass.states.get(entity_id)
+        assert state is not None, entity_id
+        assert state.state == NO_WAKE_WORD
+        assert state.attributes["options"] == [NO_WAKE_WORD, "Hey Mycroft"]

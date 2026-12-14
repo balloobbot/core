@@ -3,7 +3,7 @@
 from dataclasses import replace
 from typing import override
 
-from aioesphomeapi import EntityInfo, SelectInfo, SelectState
+from aioesphomeapi import EntityInfo, SelectInfo, SelectState, VoiceAssistantFeature
 
 from homeassistant.components.assist_pipeline import (
     AssistPipelineSelect,
@@ -12,9 +12,9 @@ from homeassistant.components.assist_pipeline import (
 )
 from homeassistant.components.assist_satellite import AssistSatelliteConfiguration
 from homeassistant.components.select import SelectEntity, SelectEntityDescription
-from homeassistant.const import EntityCategory
+from homeassistant.const import EntityCategory, Platform
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers import restore_state
+from homeassistant.helpers import entity_registry as er, restore_state
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .const import (
@@ -52,23 +52,62 @@ async def async_setup_entry(
 
     entry_data = entry.runtime_data
     added = False
+    wake_words_added = False
+
+    @callback
+    def _async_remove_wake_word_selects() -> None:
+        """Remove the wake word selects of a device that has no wake words."""
+        nonlocal wake_words_added
+        wake_words_added = False
+        assert entry_data.device_info is not None
+        mac_address = entry_data.device_info.mac_address
+        ent_reg = er.async_get(hass)
+        for index in range(VOICE_ASSISTANT_SELECT_COUNT):
+            key = indexed_select_key(WAKE_WORD_SELECT_KEY, index)
+            if entity_id := ent_reg.async_get_entity_id(
+                Platform.SELECT, DOMAIN, f"{mac_address}-{key}"
+            ):
+                ent_reg.async_remove(entity_id)
 
     @callback
     def _async_add_voice_assistant_selects() -> None:
         """Add the voice assistant selects while the device offers one."""
-        nonlocal added
+        nonlocal added, wake_words_added
         if (device_info := entry_data.device_info) is None:
             return
-        if not device_info.voice_assistant_feature_flags_compat(entry_data.api_version):
+        flags = device_info.voice_assistant_feature_flags_compat(entry_data.api_version)
+        if not flags:
             added = False
+            wake_words_added = False
             return
+        if not flags & VoiceAssistantFeature.ANNOUNCE:
+            # The satellite only asks a device that announces for its wake words
+            _async_remove_wake_word_selects()
         if not added:
             added = True
             async_add_entities(_voice_assistant_selects(hass, entry_data))
 
+    @callback
+    def _async_satellite_config_updated(config: AssistSatelliteConfiguration) -> None:
+        """Add the wake word selects while the device has wake words."""
+        nonlocal wake_words_added
+        if not config.available_wake_words or config.max_active_wake_words < 1:
+            _async_remove_wake_word_selects()
+        elif not wake_words_added:
+            wake_words_added = True
+            async_add_entities(
+                EsphomeAssistSatelliteWakeWordSelect(entry_data, config, index=index)
+                for index in range(VOICE_ASSISTANT_SELECT_COUNT)
+            )
+
     _async_add_voice_assistant_selects()
     entry.async_on_unload(
         entry_data.async_subscribe_device_updated(_async_add_voice_assistant_selects)
+    )
+    entry.async_on_unload(
+        entry_data.async_register_assist_satellite_config_updated_callback(
+            _async_satellite_config_updated
+        )
     )
 
 
@@ -82,10 +121,6 @@ def _voice_assistant_selects(
             for index in range(VOICE_ASSISTANT_SELECT_COUNT)
         ),
         EsphomeVadSensitivitySelect(hass, entry_data),
-        *(
-            EsphomeAssistSatelliteWakeWordSelect(entry_data, index=index)
-            for index in range(VOICE_ASSISTANT_SELECT_COUNT)
-        ),
     ]
 
 
@@ -152,7 +187,12 @@ class EsphomeAssistSatelliteWakeWordSelect(
     _attr_current_option: str | None = None
     _attr_options: list[str] = [NO_WAKE_WORD]
 
-    def __init__(self, entry_data: RuntimeEntryData, index: int = 0) -> None:
+    def __init__(
+        self,
+        entry_data: RuntimeEntryData,
+        config: AssistSatelliteConfiguration,
+        index: int = 0,
+    ) -> None:
         """Initialize a wake word selector."""
         if index >= 1:
             self.entity_description = replace(
@@ -170,6 +210,7 @@ class EsphomeAssistSatelliteWakeWordSelect(
         # name -> id
         self._wake_words: dict[str, str] = {}
         self._wake_word_index = index
+        self._initial_config = config
 
     @property
     @override
@@ -191,6 +232,7 @@ class EsphomeAssistSatelliteWakeWordSelect(
                 self.async_satellite_config_updated
             )
         )
+        self.async_satellite_config_updated(self._initial_config)
 
     @override
     async def async_select_option(self, option: str) -> None:
