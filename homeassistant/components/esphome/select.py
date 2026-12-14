@@ -4,6 +4,7 @@ from dataclasses import replace
 from typing import override
 
 from aioesphomeapi import EntityInfo, SelectInfo, SelectState
+from awesomeversion import AwesomeVersion
 
 from homeassistant.components.assist_pipeline import (
     AssistPipelineSelect,
@@ -34,6 +35,9 @@ from .entry_data import ESPHomeConfigEntry, RuntimeEntryData
 
 PARALLEL_UPDATES = 0
 
+# Older firmware reports 1 active wake word, but it activates each one it gets
+_WAKE_WORD_LIMIT_VERSION = AwesomeVersion("2027.1.0b1")
+
 
 async def async_setup_entry(
     hass: HomeAssistant,
@@ -52,17 +56,17 @@ async def async_setup_entry(
 
     entry_data = entry.runtime_data
     added = False
-    wake_words_added = False
+    wake_word_count = 0
 
     @callback
     def _async_add_voice_assistant_selects() -> None:
         """Add the voice assistant selects while the device offers one."""
-        nonlocal added, wake_words_added
+        nonlocal added, wake_word_count
         if (device_info := entry_data.device_info) is None:
             return
         if not device_info.voice_assistant_feature_flags_compat(entry_data.api_version):
             added = False
-            wake_words_added = False
+            wake_word_count = 0
             return
         if not added:
             added = True
@@ -70,27 +74,24 @@ async def async_setup_entry(
 
     @callback
     def _async_satellite_config_updated(config: AssistSatelliteConfiguration) -> None:
-        """Add the wake word selects while the device has wake words."""
-        nonlocal wake_words_added
-        if not config.available_wake_words or config.max_active_wake_words < 1:
-            wake_words_added = False
-            assert entry_data.device_info is not None
-            mac_address = entry_data.device_info.mac_address
-            ent_reg = er.async_get(hass)
-            for index in range(VOICE_ASSISTANT_SELECT_COUNT):
-                key = indexed_select_key(WAKE_WORD_SELECT_KEY, index)
-                if entity_id := ent_reg.async_get_entity_id(
-                    Platform.SELECT, DOMAIN, f"{mac_address}-{key}"
-                ):
-                    ent_reg.async_remove(entity_id)
-            return
-        if wake_words_added:
-            return
-        wake_words_added = True
+        """Keep one wake word select for each wake word the device can activate."""
+        nonlocal wake_word_count
+        assert entry_data.device_info is not None
+        mac_address = entry_data.device_info.mac_address
+        count = _wake_word_select_count(entry_data, config)
+
+        ent_reg = er.async_get(hass)
+        for index in range(count, VOICE_ASSISTANT_SELECT_COUNT):
+            key = indexed_select_key(WAKE_WORD_SELECT_KEY, index)
+            if entity_id := ent_reg.async_get_entity_id(
+                Platform.SELECT, DOMAIN, f"{mac_address}-{key}"
+            ):
+                ent_reg.async_remove(entity_id)
         async_add_entities(
             EsphomeAssistSatelliteWakeWordSelect(entry_data, config, index=index)
-            for index in range(VOICE_ASSISTANT_SELECT_COUNT)
+            for index in range(wake_word_count, count)
         )
+        wake_word_count = count
 
     _async_add_voice_assistant_selects()
     entry.async_on_unload(
@@ -101,6 +102,24 @@ async def async_setup_entry(
             _async_satellite_config_updated
         )
     )
+
+
+def _wake_word_select_count(
+    entry_data: RuntimeEntryData, config: AssistSatelliteConfiguration
+) -> int:
+    """Return the number of wake words that the device can activate."""
+    if not config.available_wake_words:
+        return 0
+    assert entry_data.device_info is not None
+    count = config.max_active_wake_words
+    if (
+        count == 1
+        and AwesomeVersion(entry_data.device_info.esphome_version)
+        < _WAKE_WORD_LIMIT_VERSION
+    ):
+        count = VOICE_ASSISTANT_SELECT_COUNT
+    # A wake word select needs the pipeline select with the same index
+    return min(count, VOICE_ASSISTANT_SELECT_COUNT)
 
 
 def _voice_assistant_selects(
@@ -241,8 +260,8 @@ class EsphomeAssistSatelliteWakeWordSelect(
         self, config: AssistSatelliteConfiguration
     ) -> None:
         """Update options with available wake words."""
-        if (not config.available_wake_words) or (config.max_active_wake_words < 1):
-            # No wake words
+        if self._wake_word_index >= _wake_word_select_count(self._entry_data, config):
+            # No wake word for this select
             self._wake_words.clear()
             self._attr_current_option = NO_WAKE_WORD
             self._attr_options = [NO_WAKE_WORD]

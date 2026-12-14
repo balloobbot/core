@@ -717,3 +717,102 @@ async def test_wake_word_selects_updated_when_wake_words_change(
         assert state is not None, entity_id
         assert state.state == NO_WAKE_WORD
         assert state.attributes["options"] == [NO_WAKE_WORD, "Hey Mycroft"]
+
+
+@pytest.mark.parametrize(
+    ("esphome_version", "max_active_wake_words", "expected_states"),
+    [
+        ("2027.1.0", 1, ("Okay Nabu", None)),
+        ("2027.1.0", 2, ("Okay Nabu", NO_WAKE_WORD)),
+        ("2027.1.0", 3, ("Okay Nabu", NO_WAKE_WORD)),
+        # Older firmware reports 1, but it activates each wake word it gets
+        ("2026.12.0", 1, ("Okay Nabu", NO_WAKE_WORD)),
+    ],
+)
+async def test_wake_word_select_count_follows_the_device(
+    hass: HomeAssistant,
+    entity_registry: er.EntityRegistry,
+    mock_client: APIClient,
+    mock_esphome_device: MockESPHomeDeviceType,
+    esphome_version: str,
+    max_active_wake_words: int,
+    expected_states: tuple[str | None, str | None],
+) -> None:
+    """Test there is one wake word select for each wake word that can be active."""
+    mac_address = "11:22:33:44:55:AA"
+    for key in WAKE_WORD_SELECT_KEYS:
+        entity_registry.async_get_or_create(
+            Platform.SELECT, DOMAIN, f"{mac_address}-{key}"
+        )
+    device_config = _config_with_wake_words()
+    device_config.max_active_wake_words = max_active_wake_words
+    mock_client.get_voice_assistant_configuration.return_value = device_config
+
+    await mock_esphome_device(
+        mock_client=mock_client,
+        device_info={
+            "voice_assistant_feature_flags": WAKE_WORD_FLAGS,
+            "esphome_version": esphome_version,
+        },
+    )
+    await hass.async_block_till_done()
+
+    for key, expected_state in zip(WAKE_WORD_SELECT_KEYS, expected_states, strict=True):
+        entity_id = entity_registry.async_get_entity_id(
+            Platform.SELECT, DOMAIN, f"{mac_address}-{key}"
+        )
+        if expected_state is None:
+            assert entity_id is None, key
+        else:
+            assert entity_id is not None, key
+            assert hass.states.get(entity_id).state == expected_state
+
+
+async def test_wake_word_select_count_changes_with_the_firmware(
+    hass: HomeAssistant,
+    entity_registry: er.EntityRegistry,
+    mock_client: APIClient,
+    mock_esphome_device: MockESPHomeDeviceType,
+) -> None:
+    """Test the second wake word select goes when the device allows one wake word."""
+    device_config = _config_with_wake_words()
+    mock_client.get_voice_assistant_configuration.return_value = device_config
+    device = await mock_esphome_device(
+        mock_client=mock_client,
+        device_info={
+            "voice_assistant_feature_flags": WAKE_WORD_FLAGS,
+            "esphome_version": "2026.12.0",
+        },
+    )
+    await hass.async_block_till_done()
+
+    # Both selects use the wake word that stays active on the device
+    await hass.services.async_call(
+        SELECT_DOMAIN,
+        SelectService.SELECT_OPTION,
+        {
+            TargetKey.ENTITY_ID: "select.test_wake_word_2",
+            SelectServiceArgument.OPTION: "Okay Nabu",
+        },
+        blocking=True,
+    )
+    await hass.async_block_till_done(wait_background_tasks=True)
+    wake_words = device.entry.runtime_data.assist_satellite_wake_words
+    assert wake_words == {0: "okay_nabu", 1: "okay_nabu"}
+
+    await reconnect_with_updated_entity_info(
+        hass, device, [], device_info={"esphome_version": "2027.1.0"}
+    )
+
+    assert hass.states.get("select.test_wake_word").state == "Okay Nabu"
+    assert hass.states.get("select.test_wake_word_2") is None
+    assert entity_registry.async_get("select.test_wake_word_2") is None
+    assert wake_words == {0: "okay_nabu"}
+
+    device_config.max_active_wake_words = 2
+    await reconnect_with_updated_entity_info(hass, device, [])
+
+    assert hass.states.get("select.test_wake_word").state == "Okay Nabu"
+    # The select that returns restores its choice, which is still active
+    assert hass.states.get("select.test_wake_word_2").state == "Okay Nabu"
+    assert wake_words == {0: "okay_nabu", 1: "okay_nabu"}
