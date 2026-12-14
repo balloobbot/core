@@ -52,8 +52,8 @@ LIVE_START_MESSAGE_PROMPT = (
     "say nothing else:\n{message}"
 )
 
-# Input that gives the model a notice of the session
-LIVE_NOTICE_PROMPT = "Notice, not said by the user: {notice}"
+# Input that gives the model a system message of the session
+LIVE_SYSTEM_MESSAGE_PROMPT = "Notice, not said by the user: {message}"
 
 # Google recommends chunks of 20 to 40 ms; the pipeline sends 10 ms
 MS_PER_AUDIO_CHUNK = 40
@@ -649,7 +649,8 @@ class _LiveSession:
             self._input_ended.wait(), "google_generative_ai_live_input_ended"
         )
         notifier = self._hass.async_create_task(
-            self._async_send_notices(connection), "google_generative_ai_live_notices"
+            self._async_send_system_messages(connection),
+            "google_generative_ai_live_system_messages",
         )
         try:
             await asyncio.wait(
@@ -704,15 +705,17 @@ class _LiveSession:
         finally:
             self._input_ended.set()
 
-    async def _async_send_notices(self, connection: AsyncSession) -> None:
-        """Send the notices of the session to the model."""
-        if self._session.notices is None:
+    async def _async_send_system_messages(self, connection: AsyncSession) -> None:
+        """Send the system messages of the session to the model."""
+        if self._session.system_messages is None:
             return
-        async for notice in self._session.notices:
+        async for message in self._session.system_messages:
             await connection.send_client_content(
                 turns=Content(
                     role="user",
-                    parts=[Part(text=LIVE_NOTICE_PROMPT.format(notice=notice))],
+                    parts=[
+                        Part(text=LIVE_SYSTEM_MESSAGE_PROMPT.format(message=message))
+                    ],
                 ),
                 turn_complete=True,
             )
