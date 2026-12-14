@@ -200,7 +200,7 @@ class LiveSession:
     A model can say it in other words.
     """
 
-    notices: AsyncIterable[str] | None = None
+    system_messages: AsyncIterable[str] | None = None
     """System messages for the model during the session.
 
     For example that nobody spoke for a time. The entity gives each one to its
