@@ -2,7 +2,7 @@
 
 import asyncio
 from collections.abc import AsyncGenerator, AsyncIterator, Generator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from types import MappingProxyType
 from unittest.mock import AsyncMock, MagicMock, Mock, _Call, call, patch
 
@@ -44,7 +44,7 @@ from homeassistant.components.tts import PcmFormat
 from homeassistant.config_entries import ConfigSubentry
 from homeassistant.const import CONF_LLM_HASS_API
 from homeassistant.core import Context, HomeAssistant
-from homeassistant.helpers import intent, llm
+from homeassistant.helpers import chat_session, intent, llm
 
 from . import API_ERROR_500
 
@@ -671,3 +671,51 @@ async def test_converse_error(
 
     assert result.response.response_type is intent.IntentResponseType.ERROR
     assert result.response.speech["plain"]["speech"] == "Error preparing LLM API"
+
+
+@pytest.mark.parametrize(("hung_up", "returned"), [(False, True), (True, False)])
+@pytest.mark.usefixtures("mock_init_live_component", "mock_live_connect")
+async def test_live_session_end(
+    hass: HomeAssistant,
+    mock_live_session: MockLiveSession,
+    hung_up: bool,
+    returned: bool,
+) -> None:
+    """Test that a live session lets the model finish only after a hang up."""
+    input_ended = asyncio.Event()
+
+    async def audio() -> AsyncGenerator[bytes]:
+        yield bytes(320)
+        await input_ended.wait()
+
+    audio_output = Mock(hung_up=hung_up)
+    # The model is in a response when the audio of the user ends
+    mock_live_session.steps = [[_speech(b"audio1", "Hello")]]
+    session = conversation.LiveSession(
+        context=Context(),
+        conversation_id=None,
+        device_id=None,
+        satellite_id=None,
+        language="en",
+        agent_id=AGENT_ID,
+        input_format=INPUT_FORMAT,
+        audio_input=audio(),
+        audio_output=audio_output,
+    )
+
+    with (
+        chat_session.async_get_chat_session(
+            hass, context=session.context
+        ) as session_of_chat,
+        conversation.async_get_chat_log(hass, session_of_chat),
+    ):
+        task = hass.async_create_task(conversation.async_converse_live(hass, session))
+        while not audio_output.async_write.called:
+            await asyncio.sleep(0)
+        input_ended.set()
+        for _ in range(10):
+            await asyncio.sleep(0)
+        assert task.done() is returned
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
