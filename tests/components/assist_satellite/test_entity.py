@@ -1,8 +1,9 @@
 """Test the Assist Satellite entity."""
 
 import asyncio
-from collections.abc import Generator
+from collections.abc import AsyncGenerator, Generator
 from dataclasses import asdict
+from typing import Any
 from unittest.mock import Mock, patch
 
 import probatio
@@ -1591,3 +1592,45 @@ async def test_live_single_command_prompt(
     kwargs = mock_pipeline.call_args.kwargs
     assert kwargs["live"] is live
     assert kwargs["conversation_extra_system_prompt"] == expected_prompt
+
+
+@pytest.mark.parametrize(("turn", "expected_chunks"), [(False, 0), (True, 2)])
+async def test_live_single_command_no_command(
+    hass: HomeAssistant,
+    init_components: ConfigEntry,
+    entity: MockAssistSatellite,
+    turn: bool,
+    expected_chunks: int,
+) -> None:
+    """Test a live session for one command ends when no turn comes."""
+    chunks: list[bytes] = []
+
+    async def audio_stream() -> AsyncGenerator[bytes]:
+        yield b"audio"
+        yield b"audio"
+
+    async def async_pipeline_from_audio_stream(*args: Any, **kwargs: Any) -> None:
+        if turn:
+            kwargs["event_callback"](
+                PipelineEvent(
+                    PipelineEventType.CHAT_LOG_DELTA,
+                    {"delta": {"role": "user", "content": "Hello"}},
+                )
+            )
+        chunks.extend([chunk async for chunk in kwargs["stt_stream"]])
+
+    with (
+        patch(
+            "homeassistant.components.assist_satellite.entity.async_pipeline_from_audio_stream",
+            new=async_pipeline_from_audio_stream,
+        ),
+        # All audio comes after the timeout
+        patch(
+            "homeassistant.components.assist_satellite.entity.LIVE_COMMAND_TIMEOUT", -1
+        ),
+    ):
+        await entity.async_accept_pipeline_from_satellite(
+            audio_stream(), live=True, live_single_command=True
+        )
+
+    assert len(chunks) == expected_chunks

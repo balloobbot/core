@@ -2,7 +2,7 @@
 
 from abc import abstractmethod
 import asyncio
-from collections.abc import AsyncIterable
+from collections.abc import AsyncGenerator, AsyncIterable
 import contextlib
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
@@ -39,6 +39,9 @@ _LOGGER = logging.getLogger(__name__)
 
 # Time that the user has to answer a question, in seconds
 ANSWER_TIMEOUT = 60
+
+# Seconds that a live session for one command waits for the first turn
+LIVE_COMMAND_TIMEOUT = 15
 
 # Prompt for the conversation entity that asks a question in a live session
 LIVE_ASK_QUESTION_PROMPT = (
@@ -171,6 +174,7 @@ class AssistSatelliteEntity(entity.Entity):
     _pipeline_task: asyncio.Task | None = None
     _ask_question_future: asyncio.Future[str | None] | None = None
     _live_question_asked: bool = True
+    _live_turn_seen: bool = False
 
     __assist_satellite_state = AssistSatelliteState.IDLE
 
@@ -561,8 +565,12 @@ class AssistSatelliteEntity(entity.Entity):
         # Consume system prompt in first pipeline
         extra_system_prompt = self._extra_system_prompt
         self._extra_system_prompt = None
-        if live and live_single_command and extra_system_prompt is None:
-            extra_system_prompt = LIVE_SINGLE_COMMAND_PROMPT
+        if live and live_single_command:
+            if extra_system_prompt is None:
+                extra_system_prompt = LIVE_SINGLE_COMMAND_PROMPT
+            # The conversation entity takes no turn while the user is silent
+            self._live_turn_seen = False
+            audio_stream = self._async_live_command_audio(audio_stream)
 
         if self._wake_word_intercept_future and start_stage in (
             PipelineStage.WAKE_WORD,
@@ -660,6 +668,16 @@ class AssistSatelliteEntity(entity.Entity):
             finally:
                 self._pipeline_task = None
 
+    async def _async_live_command_audio(
+        self, audio_stream: AsyncIterable[bytes]
+    ) -> AsyncGenerator[bytes]:
+        """Yield the audio of a live session, and end it when no turn comes."""
+        deadline = self.hass.loop.time() + LIVE_COMMAND_TIMEOUT
+        async for chunk in audio_stream:
+            if not self._live_turn_seen and self.hass.loop.time() > deadline:
+                return
+            yield chunk
+
     async def _cancel_running_pipeline(self) -> None:
         """Cancel the current pipeline if it's running."""
         if self._pipeline_task is not None:
@@ -698,6 +716,7 @@ class AssistSatelliteEntity(entity.Entity):
                     event.data.get("stt_output", {}).get("text")
                 )
         elif event.type is PipelineEventType.CHAT_LOG_DELTA:
+            self._live_turn_seen = True
             # Intercepting text for ask question in a live session
             if (
                 (self._ask_question_future is not None)

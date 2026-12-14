@@ -112,6 +112,8 @@ _ANNOUNCEMENT_TIMEOUT_SEC = 5 * 60  # 5 minutes
 _AUDIO_BYTES_PER_MS = 32  # 16Khz 16-bit mono
 _CONFIG_TIMEOUT_SEC = 5
 _LIVE_SESSION_START_TIMEOUT_SEC = 10
+_LIVE_SESSION_START_ATTEMPTS = 3
+_LIVE_SESSION_START_RETRY_SEC = 0.3
 _WAKE_WORD_CONFIG_SCHEMA = probatio.Schema(
     {
         probatio.Required("type"): str,
@@ -463,6 +465,20 @@ class EsphomeAssistSatellite(
         if not self._forward_pipeline_events:
             return
 
+        if event.type is PipelineEventType.CHAT_LOG_DELTA:
+            # A live run has no stages. The device gets the turns of its chat log.
+            assert event.data is not None
+            delta = event.data["delta"]
+            if delta.get("role") == "user":
+                self.cli.send_voice_assistant_event(
+                    VoiceAssistantEventType.VOICE_ASSISTANT_INTENT_START, None
+                )
+            elif "role" not in delta and (text := delta.get("content")):
+                self.cli.send_voice_assistant_event(
+                    VoiceAssistantEventType.VOICE_ASSISTANT_TTS_START, {"text": text}
+                )
+            return
+
         try:
             event_type = _VOICE_ASSISTANT_EVENT_TYPES.from_hass(event.type)
         except KeyError:
@@ -580,10 +596,18 @@ class EsphomeAssistSatellite(
         """Start a live session from the satellite, and wait for its end."""
         request = self._live_session_request = _LiveSessionRequest(start_message)
         try:
-            # Without media, the device starts a run and answers at once
-            finished = await self.cli.send_voice_assistant_announcement_await_response(
-                "", _LIVE_SESSION_START_TIMEOUT_SEC, start_conversation=True
-            )
+            # Without media, the device starts a run and answers at once. It refuses
+            # while a run that Home Assistant ended a moment ago is not closed.
+            for attempt in range(_LIVE_SESSION_START_ATTEMPTS):
+                if attempt:
+                    await asyncio.sleep(_LIVE_SESSION_START_RETRY_SEC)
+                finished = (
+                    await self.cli.send_voice_assistant_announcement_await_response(
+                        "", _LIVE_SESSION_START_TIMEOUT_SEC, start_conversation=True
+                    )
+                )
+                if finished.success:
+                    break
             started = finished.success
             if started:
                 try:

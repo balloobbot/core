@@ -3817,6 +3817,15 @@ def _mock_live_pipeline(
         event_callback(PipelineEvent(PipelineEventType.RUN_START, data))
         if run_end is not None:
             await run_end.wait()
+        if kwargs["live"]:
+            for delta in (
+                {"role": "user", "content": "Bye"},
+                {"role": "assistant"},
+                {"content": "Goodbye"},
+            ):
+                event_callback(
+                    PipelineEvent(PipelineEventType.CHAT_LOG_DELTA, {"delta": delta})
+                )
         event_callback(PipelineEvent(PipelineEventType.RUN_END, {"reason": "hang_up"}))
 
     return async_pipeline_from_audio_stream
@@ -4001,6 +4010,9 @@ async def test_start_live_session(
         media_id: str, timeout: float, text: str = "", **kwargs: Any
     ) -> VoiceAssistantAnnounceFinished:
         announcements.append((media_id, kwargs["start_conversation"]))
+        if len(announcements) == 1:
+            # The device still closes a run
+            return VoiceAssistantAnnounceFinished(success=False)
         # The device starts a run without a wake word
         hass.async_create_task(
             satellite.handle_pipeline_start(
@@ -4024,6 +4036,10 @@ async def test_start_live_session(
         patch(
             "homeassistant.components.assist_satellite.entity.async_get_pipeline",
             return_value=Mock(conversation_engine="conversation.live"),
+        ),
+        patch(
+            "homeassistant.components.esphome.assist_satellite._LIVE_SESSION_START_RETRY_SEC",
+            0,
         ),
         patch.object(
             mock_client,
@@ -4052,7 +4068,14 @@ async def test_start_live_session(
             await service_call
 
     # No media: the conversation entity says the start message
-    assert announcements == [("", True)]
+    assert announcements == [("", True), ("", True)]
+    # The device gets the turns of the session
+    assert [
+        call.args for call in mock_client.send_voice_assistant_event.call_args_list[1:3]
+    ] == [
+        (VoiceAssistantEventType.VOICE_ASSISTANT_INTENT_START, None),
+        (VoiceAssistantEventType.VOICE_ASSISTANT_TTS_START, {"text": "Goodbye"}),
+    ]
     kwargs = pipeline_kwargs[0]
     assert kwargs["live"] is True
     assert kwargs["live_start_message"] == "Hello"
@@ -4082,6 +4105,10 @@ async def test_start_live_session_not_started(
     with (
         patch(
             "homeassistant.components.esphome.assist_satellite._LIVE_SESSION_START_TIMEOUT_SEC",
+            0,
+        ),
+        patch(
+            "homeassistant.components.esphome.assist_satellite._LIVE_SESSION_START_RETRY_SEC",
             0,
         ),
         patch.object(
