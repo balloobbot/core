@@ -9,6 +9,7 @@ import pytest
 from pytest_homeassistant.common import MockConfigEntry
 
 from homeassistant import config_entries
+from homeassistant.components import conversation
 from homeassistant.components.openai_conversation.config_flow import (
     RECOMMENDED_CONVERSATION_OPTIONS,
 )
@@ -27,6 +28,7 @@ from homeassistant.components.openai_conversation.const import (
     CONF_TOP_P,
     CONF_TTS_SPEED,
     CONF_VERBOSITY,
+    CONF_VOICE,
     CONF_WEB_SEARCH,
     CONF_WEB_SEARCH_CITY,
     CONF_WEB_SEARCH_CONTEXT_SIZE,
@@ -44,6 +46,7 @@ from homeassistant.components.openai_conversation.const import (
     RECOMMENDED_AI_TASK_OPTIONS,
     RECOMMENDED_CHAT_MODEL,
     RECOMMENDED_EVALUATION_OPTIONS,
+    RECOMMENDED_LIVE_OPTIONS,
     RECOMMENDED_MAX_TOKENS,
     RECOMMENDED_REASONING_SUMMARY,
     RECOMMENDED_STT_OPTIONS,
@@ -53,6 +56,7 @@ from homeassistant.components.openai_conversation.const import (
 from homeassistant.const import CONF_API_KEY, CONF_LLM_HASS_API, CONF_PROMPT
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.helpers import llm
 
 ALL_SERVICE_TIERS = ["auto", "flex", "default", "priority", "ultrafast"]
 
@@ -1737,6 +1741,121 @@ async def test_tts_reconfigure(
     assert options["reason"] == "reconfigure_successful"
     assert subentry.data["prompt"] == "Speak like a pirate"
     assert subentry.data["tts_speed"] == 0.5
+
+
+async def test_creating_live_subentry(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_init_component,
+) -> None:
+    """Test creating a live conversation subentry."""
+    old_subentries = set(mock_config_entry.subentries)
+
+    result = await hass.config_entries.subentries.async_init(
+        (mock_config_entry.entry_id, "live"),
+        context={"source": config_entries.SOURCE_USER},
+    )
+
+    assert result.get("type") is FlowResultType.FORM
+    assert result.get("step_id") == "init"
+    assert not result.get("errors")
+    suggested_values = {
+        key.schema: key.description["suggested_value"]
+        for key in result["data_schema"].schema
+        if key.description
+    }
+    assert suggested_values == RECOMMENDED_LIVE_OPTIONS
+
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"],
+        {
+            "name": "Front door",
+            CONF_PROMPT: "You answer the front door.",
+            CONF_LLM_HASS_API: [llm.LLM_API_ASSIST],
+            CONF_VOICE: "cedar",
+        },
+    )
+
+    assert result.get("type") is FlowResultType.CREATE_ENTRY
+    assert result.get("title") == "Front door"
+    assert result.get("data") == {
+        CONF_PROMPT: "You answer the front door.",
+        CONF_LLM_HASS_API: [llm.LLM_API_ASSIST],
+        CONF_VOICE: "cedar",
+    }
+
+    new_subentry_id = list(set(mock_config_entry.subentries) - old_subentries)[0]
+    new_subentry = mock_config_entry.subentries[new_subentry_id]
+    assert new_subentry.subentry_type == "live"
+    assert new_subentry.title == "Front door"
+
+    await hass.async_block_till_done()
+    state = hass.states.get("conversation.front_door")
+    assert state is not None
+    assert state.attributes["supported_features"] == (
+        conversation.ConversationEntityFeature.LIVE
+        | conversation.ConversationEntityFeature.CONTROL
+    )
+
+
+async def test_live_subentry_not_loaded(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+) -> None:
+    """Test creating a live conversation subentry when entry is not loaded."""
+    result = await hass.config_entries.subentries.async_init(
+        (mock_config_entry.entry_id, "live"),
+        context={"source": config_entries.SOURCE_USER},
+    )
+
+    assert result.get("type") is FlowResultType.ABORT
+    assert result.get("reason") == "entry_not_loaded"
+
+
+async def test_live_reconfigure(
+    hass: HomeAssistant, mock_config_entry: MockConfigEntry, mock_init_component
+) -> None:
+    """Test reconfiguring a live conversation subentry replaces its options."""
+    result = await hass.config_entries.subentries.async_init(
+        (mock_config_entry.entry_id, "live"),
+        context={"source": config_entries.SOURCE_USER},
+    )
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"],
+        {
+            "name": "Front door",
+            CONF_PROMPT: "You answer the front door.",
+            CONF_LLM_HASS_API: [llm.LLM_API_ASSIST],
+            CONF_VOICE: "cedar",
+        },
+    )
+    await hass.async_block_till_done()
+    subentry = [
+        s for s in mock_config_entry.subentries.values() if s.subentry_type == "live"
+    ][0]
+
+    subentry_flow = await mock_config_entry.start_subentry_reconfigure_flow(
+        hass, subentry.subentry_id
+    )
+    assert subentry_flow.get("type") is FlowResultType.FORM
+    assert subentry_flow.get("step_id") == "init"
+    assert "name" not in subentry_flow["data_schema"].schema
+
+    # The user made the prompt and the LLM APIs empty
+    result = await hass.config_entries.subentries.async_configure(
+        subentry_flow["flow_id"], {CONF_VOICE: "marin"}
+    )
+    await hass.async_block_till_done()
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reconfigure_successful"
+    assert subentry.data == {CONF_VOICE: "marin"}
+    assert subentry.title == "Front door"
+    state = hass.states.get("conversation.front_door")
+    assert state is not None
+    assert state.attributes["supported_features"] == (
+        conversation.ConversationEntityFeature.LIVE
+    )
 
 
 async def test_reauth(hass: HomeAssistant) -> None:

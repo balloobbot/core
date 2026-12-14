@@ -178,6 +178,32 @@
         }
       }
     },
+    "live": {
+      "abort": {
+        "entry_not_loaded": "[%key:component::openai_conversation::config_subentries::conversation::abort::entry_not_loaded%]"
+      },
+      "entry_type": "Live conversation agent",
+      "initiate_flow": {
+        "reconfigure": "Reconfigure live conversation agent",
+        "user": "Add live conversation agent"
+      },
+      "step": {
+        "init": {
+          "data": {
+            "llm_hass_api": "[%key:common::config_flow::data::llm_hass_api%]",
+            "name": "[%key:common::config_flow::data::name%]",
+            "prompt": "[%key:common::config_flow::data::prompt%]",
+            "voice": "Voice"
+          },
+          "data_description": {
+            "llm_hass_api": "[%key:common::config_flow::data_description::llm_hass_api%]",
+            "prompt": "[%key:component::openai_conversation::config_subentries::conversation::step::init::data_description::prompt%]",
+            "voice": "The voice of the agent in a live session"
+          },
+          "description": "The agent hears and speaks itself in a live session, like a phone call."
+        }
+      }
+    },
     "stt": {
       "abort": {
         "entry_not_loaded": "[%key:component::openai_conversation::config_subentries::conversation::abort::entry_not_loaded%]"

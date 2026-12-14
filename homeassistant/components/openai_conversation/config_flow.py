@@ -60,6 +60,7 @@ from .const import (
     CONF_TOP_P,
     CONF_TTS_SPEED,
     CONF_VERBOSITY,
+    CONF_VOICE,
     CONF_WEB_SEARCH,
     CONF_WEB_SEARCH_CITY,
     CONF_WEB_SEARCH_CONTEXT_SIZE,
@@ -71,10 +72,12 @@ from .const import (
     DEFAULT_AI_TASK_NAME,
     DEFAULT_CONVERSATION_NAME,
     DEFAULT_EVALUATION_NAME,
+    DEFAULT_LIVE_NAME,
     DEFAULT_STT_NAME,
     DEFAULT_STT_PROMPT,
     DEFAULT_TTS_NAME,
     DOMAIN,
+    LIVE_VOICES,
     RECOMMENDED_AI_TASK_OPTIONS,
     RECOMMENDED_CHAT_MODEL,
     RECOMMENDED_CODE_INTERPRETER,
@@ -82,6 +85,8 @@ from .const import (
     RECOMMENDED_DECISION_MODEL,
     RECOMMENDED_EVALUATION_OPTIONS,
     RECOMMENDED_IMAGE_MODEL,
+    RECOMMENDED_LIVE_OPTIONS,
+    RECOMMENDED_LIVE_VOICE,
     RECOMMENDED_MAX_TOKENS,
     RECOMMENDED_PRO_MODE,
     RECOMMENDED_REASONING_EFFORT,
@@ -250,6 +255,7 @@ class OpenAIConfigFlow(ConfigFlow, domain=DOMAIN):
             "conversation": OpenAISubentryFlowHandler,
             "ai_task_data": OpenAISubentryFlowHandler,
             "ai_task_evaluate": OpenAISubentryEvaluationFlowHandler,
+            "live": OpenAISubentryLiveFlowHandler,
             "stt": OpenAISubentrySTTFlowHandler,
             "tts": OpenAISubentryTTSFlowHandler,
         }
@@ -904,6 +910,100 @@ class OpenAISubentryTTSFlowHandler(ConfigSubentryFlow):
                 probatio.Schema(step_schema), options
             ),
             errors=errors,
+        )
+
+
+class OpenAISubentryLiveFlowHandler(ConfigSubentryFlow):
+    """Flow for managing OpenAI live conversation subentries."""
+
+    options: dict[str, Any]
+
+    @property
+    def _is_new(self) -> bool:
+        """Return if this is a new subentry."""
+        return self.source == "user"
+
+    async def async_step_user(
+        self, user_input: dict[str, Any] | None = None
+    ) -> SubentryFlowResult:
+        """Add a subentry."""
+        self.options = RECOMMENDED_LIVE_OPTIONS.copy()
+        return await self.async_step_init()
+
+    async def async_step_reconfigure(
+        self, user_input: dict[str, Any] | None = None
+    ) -> SubentryFlowResult:
+        """Handle reconfiguration of a subentry."""
+        self.options = self._get_reconfigure_subentry().data.copy()
+        return await self.async_step_init()
+
+    async def async_step_init(
+        self, user_input: dict[str, Any] | None = None
+    ) -> SubentryFlowResult:
+        """Manage the options."""
+        if self._get_entry().state is not ConfigEntryState.LOADED:
+            return self.async_abort(reason="entry_not_loaded")
+
+        if user_input is not None:
+            # The input replaces the options, because a field that the user
+            # made empty is not in the input
+            if self._is_new:
+                return self.async_create_entry(
+                    title=user_input.pop(CONF_NAME), data=user_input
+                )
+            return self.async_update_and_abort(
+                self._get_entry(),
+                self._get_reconfigure_subentry(),
+                data=user_input,
+            )
+
+        options = self.options
+        llm_apis = llm.async_get_apis(self.hass)
+        valid_apis = {api.id for api in llm_apis}
+        suggested_llm_apis = options.get(CONF_LLM_HASS_API) or []
+        if isinstance(suggested_llm_apis, str):
+            suggested_llm_apis = [suggested_llm_apis]
+
+        step_schema: VolDictType = {}
+        if self._is_new:
+            step_schema[probatio.Required(CONF_NAME, default=DEFAULT_LIVE_NAME)] = str
+        step_schema.update(
+            {
+                probatio.Optional(CONF_PROMPT): TemplateSelector(),
+                probatio.Optional(CONF_LLM_HASS_API): SelectSelector(
+                    SelectSelectorConfig(
+                        options=[
+                            SelectOptionDict(label=api.name, value=api.id)
+                            for api in llm_apis
+                        ],
+                        multiple=True,
+                        mode=SelectSelectorMode.LIST,
+                    )
+                ),
+                probatio.Required(
+                    CONF_VOICE, default=RECOMMENDED_LIVE_VOICE
+                ): SelectSelector(
+                    SelectSelectorConfig(
+                        options=[
+                            SelectOptionDict(label=voice.capitalize(), value=voice)
+                            for voice in LIVE_VOICES
+                        ],
+                        mode=SelectSelectorMode.DROPDOWN,
+                    )
+                ),
+            }
+        )
+        return self.async_show_form(
+            step_id="init",
+            data_schema=self.add_suggested_values_to_schema(
+                probatio.Schema(step_schema),
+                {
+                    **options,
+                    CONF_LLM_HASS_API: [
+                        api for api in suggested_llm_apis if api in valid_apis
+                    ],
+                },
+            ),
         )
 
 
