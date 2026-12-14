@@ -57,13 +57,16 @@ LIVE_ASK_QUESTION_PROMPT = (
 # Prompt for the conversation entity in a live session that is for one command,
 # such as a session that a wake word starts
 LIVE_SINGLE_COMMAND_PROMPT = (
-    "The user started this session to give you one command or to ask one question. "
-    "Do what the user asks and answer in one or two short sentences. "
-    "Then call the hang_up tool at once. The call ends after this one answer: "
-    "the user does not say goodbye, and you do not say goodbye. "
-    "Do not wait for a follow-up, and do not ask if there is something else. "
-    "Keep the session open only when you need an answer from the user to do the "
-    "command, for example when you must ask which device the user means."
+    "The user started this session with a wake word. Most times the user wants one "
+    "command or one quick answer. Answer in one or two short sentences. "
+    "When the command is done or the answer is complete, call the hang_up tool at "
+    "once: the user does not say goodbye, and you do not say goodbye. "
+    "Do not ask if there is something else. "
+    "Do not hang up when the user is not done: when the user says that more comes, "
+    'for example "Can I ask you a question?", when the user wants to talk or asks '
+    "you to stay, when you and the user are in a dialog, for example a game, and "
+    "when you ask the user something. "
+    "If you are not sure, do not hang up: the session ends by itself when nobody speaks."
 )
 
 # System message for the conversation entity when the user says nothing at the start of
