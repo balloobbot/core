@@ -300,8 +300,8 @@ async def test_live_session_user_closes(
         (True, (5, 6), 2, 17),
         # Speech that is too short does not end the silence
         (True, (5,), 1, 11),
-        # Without a notice, the session ends after 5 chunks of silence
-        (False, (), 0, 5),
+        # Without a notice, the session ends at the same time
+        (False, (), 0, 10),
     ],
 )
 async def test_live_session_silence(
