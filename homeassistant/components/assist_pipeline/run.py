@@ -95,6 +95,8 @@ class PipelineRun:
     """The run is one live session, without stages."""
     live_start_message: str | None = None
     """Message that the conversation entity says first in the live session."""
+    live_listening_message: str | None = None
+    """System message for the conversation entity when the live session starts in silence."""
 
     id: str = field(default_factory=ulid_util.ulid_now)
     debug_recording_thread: Thread | None = None

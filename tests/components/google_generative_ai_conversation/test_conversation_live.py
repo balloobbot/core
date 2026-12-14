@@ -722,17 +722,17 @@ async def test_live_session_end(
 
 
 @pytest.mark.usefixtures("mock_init_live_component", "mock_live_connect")
-async def test_live_session_notice(
+async def test_live_session_system_message(
     hass: HomeAssistant, mock_live_session: MockLiveSession
 ) -> None:
-    """Test that a live session gives a notice to the model."""
+    """Test that a live session gives a system message to the model."""
     input_ended = asyncio.Event()
 
     async def audio() -> AsyncGenerator[bytes]:
         yield bytes(320)
         await input_ended.wait()
 
-    async def notices() -> AsyncGenerator[str]:
+    async def system_messages() -> AsyncGenerator[str]:
         yield "Nobody spoke."
         await input_ended.wait()
 
@@ -746,7 +746,7 @@ async def test_live_session_notice(
         input_format=INPUT_FORMAT,
         audio_input=audio(),
         audio_output=Mock(hung_up=False),
-        notices=notices(),
+        system_messages=system_messages(),
     )
 
     with (
