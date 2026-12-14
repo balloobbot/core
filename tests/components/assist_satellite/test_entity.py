@@ -1367,7 +1367,7 @@ async def test_wake_word_start_keeps_responding(
 @pytest.fixture
 def live_entity(entity: MockAssistSatellite) -> Generator[MockAssistSatellite]:
     """Return a satellite that starts live sessions, with a live pipeline."""
-    entity._attr_supported_features |= AssistSatelliteEntityFeature.START_LIVE_SESSION
+    entity._attr_supported_features |= AssistSatelliteEntityFeature.LIVE_SESSION
     with patch(
         "homeassistant.components.assist_satellite.entity.async_pipeline_supports_live",
         return_value=True,

@@ -15,18 +15,21 @@ if TYPE_CHECKING:
 LIVE_SESSION_PROMPT = (
     "You are in a live voice call with the user. "
     "Keep your answers short, as in a spoken conversation. "
-    "The user can interrupt you. Then stop and listen, the call continues."
+    "The user can interrupt you. Then stop and listen, the call continues. "
+    "Unless another instruction says when the call ends: end the call only "
+    "after the user says goodbye or asks to end it. Then say goodbye and call "
+    "the hang_up tool."
 )
+
+# Seconds that a conversation entity has to return after the user ended a session
+LIVE_SESSION_CLOSE_TIMEOUT = 5
 
 
 class LiveHangUpTool(llm.Tool):
     """Tool that lets a model end a live session."""
 
     name = "hang_up"
-    description = (
-        "End the voice call. Call it only after the user says goodbye or asks "
-        "to end the call. Say goodbye before you call it."
-    )
+    description = "End the voice call. Speak your last words before you call it."
     parameters = probatio.Schema({})
     integration = DOMAIN
 

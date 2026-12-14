@@ -2,6 +2,7 @@
 
 import asyncio
 from collections.abc import AsyncGenerator
+from unittest.mock import patch
 
 import pytest
 from pytest_homeassistant.typing import ClientSessionGenerator, WebSocketGenerator
@@ -214,6 +215,7 @@ async def test_live_session_clear_output(
 ) -> None:
     """Test queued speech is dropped when the user interrupts."""
     speech = b"\x01\x02" * 16000  # 1 second
+    dropped = 0
 
     async def audio() -> AsyncGenerator[bytes]:
         yield make_10ms_chunk(b"part1")
@@ -221,10 +223,11 @@ async def test_live_session_clear_output(
     async def handler(
         session: conversation.LiveSession, chat_log: conversation.ChatLog
     ) -> None:
+        nonlocal dropped
         session.audio_output.async_start(OUTPUT_FORMAT)
         session.audio_output.async_write(speech)
         await asyncio.sleep(0.2)
-        session.audio_output.async_clear()
+        dropped = session.audio_output.async_clear()
 
     live_agent.live_session_handler = handler
     events: list[assist_pipeline.PipelineEvent] = []
@@ -233,6 +236,51 @@ async def test_live_session_clear_output(
 
     # About 200 ms and the speech that was sent ahead, not the full second
     assert 0 < heard.count(b"\x01\x02") < 16000 // 2
+    # The rest of the second
+    assert len(speech) // 2 < dropped < len(speech)
+
+
+async def test_live_session_user_closes(
+    hass: HomeAssistant, live_agent: MockAudioConversationEntity
+) -> None:
+    """Test the queued speech is dropped when the user closes the session."""
+    speech = b"\x01\x02" * 32000  # 2 seconds
+    chat_logs: list[conversation.ChatLog] = []
+    cancelled = False
+
+    async def audio() -> AsyncGenerator[bytes]:
+        yield make_10ms_chunk(b"part1")
+
+    async def handler(
+        session: conversation.LiveSession, chat_log: conversation.ChatLog
+    ) -> None:
+        nonlocal cancelled
+        chat_logs.append(chat_log)
+        session.audio_output.async_start(OUTPUT_FORMAT)
+        session.audio_output.async_write(speech)
+        assert [chunk async for chunk in session.audio_input] == [
+            make_10ms_chunk(b"part1")
+        ]
+        # Speech after the end is ignored
+        session.audio_output.async_write(speech)
+        try:
+            # The entity does not return
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            cancelled = True
+            raise
+
+    live_agent.live_session_handler = handler
+    events: list[assist_pipeline.PipelineEvent] = []
+
+    with patch.object(conversation, "LIVE_SESSION_CLOSE_TIMEOUT", 0.1):
+        async with asyncio.timeout(1):
+            heard = await _async_run_live(hass, audio(), events)
+
+    assert cancelled
+    assert heard.count(b"\x01\x02") < 16000 // 2
+    assert events[-1].data == {"reason": "closed"}
+    assert "Error" not in str(chat_logs[0].content)
 
 
 async def test_live_session_error(

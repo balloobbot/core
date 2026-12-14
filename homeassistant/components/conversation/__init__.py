@@ -46,7 +46,11 @@ from .const import (
 from .default_agent import async_setup_default_agent
 from .entity import ConversationEntity
 from .http import async_setup as async_setup_conversation_http
-from .live_session import LIVE_SESSION_PROMPT, LiveHangUpTool
+from .live_session import (
+    LIVE_SESSION_CLOSE_TIMEOUT,
+    LIVE_SESSION_PROMPT,
+    LiveHangUpTool,
+)
 from .models import (
     AbstractConversationAgent,
     AgentInfo,
@@ -64,6 +68,7 @@ from .util import async_get_result_from_chat_log, get_config_intents
 __all__ = [
     "DOMAIN",
     "HOME_ASSISTANT_AGENT",
+    "LIVE_SESSION_CLOSE_TIMEOUT",
     "LIVE_SESSION_PROMPT",
     "AbstractConversationAgent",
     "AgentInfo",
