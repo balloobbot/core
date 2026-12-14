@@ -3,7 +3,7 @@
 from dataclasses import replace
 from typing import override
 
-from aioesphomeapi import EntityInfo, SelectInfo, SelectState, VoiceAssistantFeature
+from aioesphomeapi import EntityInfo, SelectInfo, SelectState
 
 from homeassistant.components.assist_pipeline import (
     AssistPipelineSelect,
@@ -75,14 +75,10 @@ async def async_setup_entry(
         nonlocal added, wake_words_added
         if (device_info := entry_data.device_info) is None:
             return
-        flags = device_info.voice_assistant_feature_flags_compat(entry_data.api_version)
-        if not flags:
+        if not device_info.voice_assistant_feature_flags_compat(entry_data.api_version):
             added = False
             wake_words_added = False
             return
-        if not flags & VoiceAssistantFeature.ANNOUNCE:
-            # The satellite only asks a device that announces for its wake words
-            _async_remove_wake_word_selects()
         if not added:
             added = True
             async_add_entities(_voice_assistant_selects(hass, entry_data))

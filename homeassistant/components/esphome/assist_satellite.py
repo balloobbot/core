@@ -12,6 +12,7 @@ import socket
 from typing import Any, cast, override
 
 from aioesphomeapi import (
+    APIConnectionError,
     MediaPlayerFormatPurpose,
     MediaPlayerSupportedFormat,
     VoiceAssistantAnnounceFinished,
@@ -268,7 +269,7 @@ class EsphomeAssistSatellite(
                 _CONFIG_TIMEOUT_SEC,
                 external_wake_words=list(wake_words.values()),
             )
-        except TimeoutError:
+        except APIConnectionError:
             # Placeholder config will be used
             return
 
@@ -385,6 +386,13 @@ class EsphomeAssistSatellite(
             # If the device supports announcements, it will return a config.
             _LOGGER.debug("Waiting for satellite configuration")
             await self._update_satellite_config()
+        else:
+            # Firmware before ESPHome 2024.10 does not answer, so do not wait
+            self.config_entry.async_create_background_task(
+                self.hass,
+                self._update_satellite_config(),
+                "esphome_voice_assistant_config",
+            )
 
         if not (feature_flags & VoiceAssistantFeature.SPEAKER):
             # Will use media player for TTS/announcements

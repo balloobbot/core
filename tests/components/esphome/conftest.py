@@ -24,6 +24,7 @@ from aioesphomeapi import (
     UserService,
     VoiceAssistantAnnounceFinished,
     VoiceAssistantAudioSettings,
+    VoiceAssistantConfigurationResponse,
     VoiceAssistantFeature,
 )
 import pytest
@@ -248,6 +249,9 @@ def mock_client(mock_device_info) -> Generator[APIClient]:
     mock_client.disconnect = AsyncMock()
     mock_client.subscribe_logs = Mock()
     mock_client.list_entities_services = AsyncMock(return_value=([], []))
+    mock_client.get_voice_assistant_configuration = AsyncMock(
+        return_value=VoiceAssistantConfigurationResponse()
+    )
     mock_client.address = "127.0.0.1"
     mock_client.api_version = APIVersion(99, 99)
 

@@ -3,6 +3,7 @@
 from unittest.mock import call
 
 from aioesphomeapi import APIClient, SelectInfo, SelectState, VoiceAssistantFeature
+from aioesphomeapi.core import TimeoutAPIError
 import pytest
 
 from homeassistant.components.assist_pipeline import indexed_select_key
@@ -33,7 +34,7 @@ from .conftest import (
     reconnect_with_updated_entity_info,
 )
 
-# The satellite only asks a device that announces for its wake words
+# The satellite waits for the configuration of a device that announces
 WAKE_WORD_FLAGS = VoiceAssistantFeature.VOICE_ASSISTANT | VoiceAssistantFeature.ANNOUNCE
 WAKE_WORD_SELECT_KEYS = tuple(
     indexed_select_key(WAKE_WORD_SELECT_KEY, index)
@@ -325,21 +326,28 @@ async def test_vad_sensitivity_select(
     assert state.state == "default"
 
 
-async def test_no_wake_word_selects_when_the_device_does_not_announce(
+@pytest.mark.parametrize(
+    ("device_config", "expected_states"),
+    [
+        (_config_with_wake_words(), ("Okay Nabu", NO_WAKE_WORD)),
+        (_config_without_wake_words(), (None, None)),
+    ],
+)
+async def test_wake_word_selects_when_the_device_does_not_announce(
     hass: HomeAssistant,
     entity_registry: er.EntityRegistry,
     mock_client: APIClient,
     mock_esphome_device: MockESPHomeDeviceType,
+    device_config: AssistSatelliteConfiguration,
+    expected_states: tuple[str | None, str | None],
 ) -> None:
-    """Test a device that is never asked for wake words has no wake word selects.
-
-    The selects that an earlier run left in the registry go too.
-    """
+    """Test a device that does not announce is asked for its wake words."""
     mac_address = "11:22:33:44:55:AA"
     for key in WAKE_WORD_SELECT_KEYS:
         entity_registry.async_get_or_create(
             Platform.SELECT, DOMAIN, f"{mac_address}-{key}"
         )
+    mock_client.get_voice_assistant_configuration.return_value = device_config
 
     await mock_esphome_device(
         mock_client=mock_client,
@@ -347,16 +355,18 @@ async def test_no_wake_word_selects_when_the_device_does_not_announce(
             "voice_assistant_feature_flags": VoiceAssistantFeature.VOICE_ASSISTANT
         },
     )
-    await hass.async_block_till_done()
+    # The satellite does not wait for the configuration of this device
+    await hass.async_block_till_done(wait_background_tasks=True)
 
-    mock_client.get_voice_assistant_configuration.assert_not_called()
-    assert hass.states.get("select.test_assistant") is not None
-    for key in WAKE_WORD_SELECT_KEYS:
-        assert not entity_registry.async_get_entity_id(
+    for key, expected_state in zip(WAKE_WORD_SELECT_KEYS, expected_states, strict=True):
+        entity_id = entity_registry.async_get_entity_id(
             Platform.SELECT, DOMAIN, f"{mac_address}-{key}"
-        ), key
-    for entity_id in WAKE_WORD_ENTITY_IDS:
-        assert hass.states.get(entity_id) is None, entity_id
+        )
+        if expected_state is None:
+            assert entity_id is None, key
+        else:
+            assert entity_id is not None, key
+            assert hass.states.get(entity_id).state == expected_state
 
 
 async def test_select_generic_entity(
@@ -568,11 +578,15 @@ async def test_wake_word_selects_removed_from_registry_without_wake_words(
     assert hass.states.get("select.test_assistant") is not None
 
 
+@pytest.mark.parametrize(
+    "flags", [WAKE_WORD_FLAGS, VoiceAssistantFeature.VOICE_ASSISTANT]
+)
 async def test_wake_word_selects_kept_in_registry_without_configuration(
     hass: HomeAssistant,
     entity_registry: er.EntityRegistry,
     mock_client: APIClient,
     mock_esphome_device: MockESPHomeDeviceType,
+    flags: VoiceAssistantFeature,
 ) -> None:
     """Test selects stay in the registry when the device does not answer.
 
@@ -583,18 +597,22 @@ async def test_wake_word_selects_kept_in_registry_without_configuration(
         entity_registry.async_get_or_create(
             Platform.SELECT, DOMAIN, f"{mac_address}-{key}"
         )
-    mock_client.get_voice_assistant_configuration.side_effect = TimeoutError
+    mock_client.get_voice_assistant_configuration.side_effect = TimeoutAPIError
 
     await mock_esphome_device(
         mock_client=mock_client,
-        device_info={"voice_assistant_feature_flags": WAKE_WORD_FLAGS},
+        device_info={"voice_assistant_feature_flags": flags},
     )
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
 
+    mock_client.get_voice_assistant_configuration.assert_called_once()
+    assert get_satellite_entity(hass, mac_address) is not None
     for key in WAKE_WORD_SELECT_KEYS:
-        assert entity_registry.async_get_entity_id(
+        entity_id = entity_registry.async_get_entity_id(
             Platform.SELECT, DOMAIN, f"{mac_address}-{key}"
-        ), key
+        )
+        assert entity_id is not None, key
+        assert hass.states.get(entity_id) is None, key
 
 
 async def test_wake_word_selects_added_when_wake_words_arrive(
