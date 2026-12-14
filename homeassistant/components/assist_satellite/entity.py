@@ -380,8 +380,7 @@ class AssistSatelliteEntity(entity.Entity):
     def _async_starts_live_session(self) -> bool:
         """Return whether the satellite starts a conversation as a live session."""
         return bool(
-            (self.supported_features or 0)
-            & AssistSatelliteEntityFeature.START_LIVE_SESSION
+            (self.supported_features or 0) & AssistSatelliteEntityFeature.LIVE_SESSION
         ) and async_pipeline_supports_live(self.hass, self._resolve_pipeline())
 
     async def async_internal_ask_question(

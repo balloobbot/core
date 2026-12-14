@@ -139,8 +139,12 @@ class LiveAudioOutput(Protocol):
     def async_write(self, chunk: bytes) -> None:
         """Queue speech. It plays at real time, after the speech queued before."""
 
-    def async_clear(self) -> None:
-        """Drop the queued speech, for example when the user interrupts."""
+    def async_clear(self) -> int:
+        """Drop the queued speech, for example when the user interrupts.
+
+        Return the number of bytes that were dropped. Speech that the device
+        of the user already has is not in the count.
+        """
 
     def async_hang_up(self) -> None:
         """End the session. The audio of the user ends, the queued speech plays."""
@@ -176,7 +180,7 @@ class LiveSession:
     """Format of the raw PCM audio of the user."""
 
     audio_input: AsyncIterable[bytes]
-    """Audio of the user. It ends when the session must end."""
+    """Audio of the user. It ends when the session ends."""
 
     audio_output: LiveAudioOutput
     """Where to send the speech of the entity."""
@@ -188,7 +192,10 @@ class LiveSession:
     """Extra prompt to provide extra info to LLMs how to understand the session."""
 
     start_message: str | None = None
-    """Message that the entity says first, for example to greet a caller."""
+    """Message that the entity says first, for example to greet a caller.
+
+    A model can say it in other words.
+    """
 
     def as_dict(self) -> dict[str, Any]:
         """Return the session as a dict."""
