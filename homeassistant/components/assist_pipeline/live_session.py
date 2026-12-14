@@ -55,6 +55,8 @@ _SILENCE_MESSAGE = (
 _SPEECH_THRESHOLD = 0.5
 # Seconds of speech of the user that end a silence
 _SPEECH_SECONDS = 0.5
+# Seconds without speech after which speech of the user starts from zero
+_SPEECH_GAP_SECONDS = 0.3
 
 
 class _PacedAudioOutput:
@@ -190,9 +192,12 @@ class _LiveSessionProcessor:
         # Whole milliseconds, so the sums are exact
         self._silence_ms = 0
         self._speech_ms = 0
+        self._speech_gap_ms = 0
         self._silence_message_sent = False
+        self._listening_message_sent = False
         # Someone spoke in this session
         self._spoken = False
+        self._user_spoke = False
         self._close_timeout: asyncio.Timeout | None = None
 
     @property
@@ -298,8 +303,9 @@ class _LiveSessionProcessor:
                     self.host.hass,
                     conversation_session,
                     chat_log_delta_listener=chat_log_delta_listener,
-                ),
+                ) as chat_log,
             ):
+                content_count = len(chat_log.content)
                 try:
                     async with asyncio.timeout(None) as close_timeout:
                         self._close_timeout = close_timeout
@@ -312,6 +318,10 @@ class _LiveSessionProcessor:
                         "closed the live session",
                         self._agent_id,
                     )
+                if self._listening_message_sent and not self._user_spoke:
+                    # An entity that finds its answer to the listening message
+                    # in the chat log does not answer the next one
+                    del chat_log.content[content_count:]
         except Exception:
             self.host.end_reason = END_REASON_ERROR
             raise
@@ -363,22 +373,34 @@ class _LiveSessionProcessor:
             return False
         if (chunk.speech_probability or 0.0) > _SPEECH_THRESHOLD:
             self._speech_ms += MS_PER_CHUNK
+            self._speech_gap_ms = 0
             if self._speech_ms >= _SPEECH_SECONDS * 1000:
                 self._spoken = True
+                self._user_spoke = True
                 self._silence_ms = 0
                 self._silence_message_sent = False
             return False
         self._silence_ms += MS_PER_CHUNK
+        self._speech_gap_ms += MS_PER_CHUNK
+        if self._speech_gap_ms >= _SPEECH_GAP_SECONDS * 1000:
+            # Short sounds that are far apart are not speech
+            self._speech_ms = 0
+        if self._speech_ms:
+            # The user can be in the middle of a word
+            return False
         if self._silence_message_sent:
             return self._silence_ms >= _SILENCE_CLOSE_SECONDS * 1000
         message, seconds = _SILENCE_MESSAGE, _SILENCE_MESSAGE_SECONDS
-        if not self._spoken and self.host.live_listening_message is not None:
-            message = self.host.live_listening_message
-            seconds = _LISTENING_MESSAGE_SECONDS
+        if (listening_message := self.host.live_listening_message) is not None:
+            if self._spoken:
+                # The entity asks no question in a session that shows that it
+                # listens. The session ends without a sound.
+                return self._silence_ms >= (seconds + _SILENCE_CLOSE_SECONDS) * 1000
+            message, seconds = listening_message, _LISTENING_MESSAGE_SECONDS
         if self._silence_ms >= seconds * 1000:
             self._silence_message_sent = True
+            self._listening_message_sent = listening_message is not None
             self._silence_ms = 0
-            self._speech_ms = 0
             self._system_messages.put_nowait(message)
         return False
 
