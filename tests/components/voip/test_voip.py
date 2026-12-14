@@ -1482,9 +1482,11 @@ async def test_start_live_session(
     assert runs[0]["live_start_message"] == start_message
 
 
+@pytest.mark.parametrize("reason", ["hang_up", "silence"])
 async def test_live_session_incoming_call(
     hass: HomeAssistant,
     satellite: VoipAssistSatellite,
+    reason: str,
 ) -> None:
     """Test that the conversation entity greets the caller in a live session."""
     runs: list[dict[str, Any]] = []
@@ -1495,7 +1497,7 @@ async def test_live_session_incoming_call(
         kwargs["event_callback"](
             assist_pipeline.PipelineEvent(
                 type=assist_pipeline.PipelineEventType.RUN_END,
-                data={"reason": "hang_up"},
+                data={"reason": reason},
             )
         )
         run_done.set()
@@ -1509,6 +1511,7 @@ async def test_live_session_incoming_call(
             "homeassistant.components.assist_satellite.entity.async_pipeline_from_audio_stream",
             new=async_pipeline_from_audio_stream,
         ),
+        patch.object(satellite, "_async_hang_up") as mock_hang_up,
     ):
         satellite.connection_made(Mock())
         satellite.on_chunk(bytes(_ONE_SECOND))
@@ -1519,6 +1522,8 @@ async def test_live_session_incoming_call(
     assert len(runs) == 1
     assert runs[0]["live"] is True
     assert runs[0]["live_start_message"] == "Hello, how can I help?"
+    # Home Assistant ends the call
+    mock_hang_up.assert_awaited_once()
 
 
 async def test_live_session_caller_hangs_up(
