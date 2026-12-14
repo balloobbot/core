@@ -245,6 +245,7 @@ class _LiveSessionProcessor:
         try:
             await self._async_hold_session(request)
         finally:
+            _LOGGER.debug("The live session ended, reason: %s", self.host.end_reason)
             self.cleanup()
             await self._audio_input.async_close_run()
 

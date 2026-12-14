@@ -44,6 +44,7 @@ from homeassistant.components.tts import PcmFormat
 from homeassistant.config_entries import ConfigSubentry
 from homeassistant.const import CONF_LLM_HASS_API
 from homeassistant.core import Context, HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import chat_session, intent, llm
 
 from . import API_ERROR_500
@@ -719,6 +720,39 @@ async def test_live_session_end(
         task.cancel()
         with suppress(asyncio.CancelledError):
             await task
+
+
+@pytest.mark.usefixtures("mock_init_live_component", "mock_live_connect")
+async def test_live_session_send_error(
+    hass: HomeAssistant, mock_live_session: MockLiveSession
+) -> None:
+    """Test that a live session fails when the audio of the user cannot be sent."""
+    mock_live_session.send_realtime_input.side_effect = API_ERROR_500
+
+    async def audio() -> AsyncGenerator[bytes]:
+        yield bytes(3200)
+        await asyncio.Event().wait()
+
+    session = conversation.LiveSession(
+        context=Context(),
+        conversation_id=None,
+        device_id=None,
+        satellite_id=None,
+        language="en",
+        agent_id=AGENT_ID,
+        input_format=INPUT_FORMAT,
+        audio_input=audio(),
+        audio_output=Mock(hung_up=False),
+    )
+
+    with (
+        chat_session.async_get_chat_session(
+            hass, context=session.context
+        ) as session_of_chat,
+        conversation.async_get_chat_log(hass, session_of_chat),
+        pytest.raises(HomeAssistantError, match=ERROR_GETTING_RESPONSE),
+    ):
+        await conversation.async_converse_live(hass, session)
 
 
 @pytest.mark.usefixtures("mock_init_live_component", "mock_live_connect")
