@@ -69,8 +69,9 @@ LIVE_SINGLE_COMMAND_PROMPT = (
 # System message for the conversation entity when the user says nothing at the start of
 # a live session that is for one command
 LIVE_LISTENING_MESSAGE = (
-    'The user did not speak yet. Say only the word "Hmm?" to show that you '
-    "listen. Do not call a tool. Then wait for the user."
+    'The user did not speak yet. Say only "Hm?" as a short question with a '
+    "rising tone, as a person does who waits to hear what someone wants. "
+    "Do not call a tool. Then wait for the user."
 )
 
 
