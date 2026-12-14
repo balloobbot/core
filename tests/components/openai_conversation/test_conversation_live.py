@@ -932,6 +932,21 @@ async def test_hang_up_after_goodbye(
     ]
 
 
+@pytest.mark.parametrize(
+    ("output", "responses"),
+    [
+        # The model said its last words before it hung up
+        (
+            (
+                _message("item_1", "It is 10."),
+                _function_call("item_2", "call_1", "hang_up", "{}"),
+            ),
+            0,
+        ),
+        # The model says its last words after the result
+        ((_function_call("item_1", "call_1", "hang_up", "{}"),), 1),
+    ],
+)
 @pytest.mark.usefixtures("mock_init_live_component", "mock_connect")
 async def test_hang_up_before_input_ends(
     hass: HomeAssistant,
@@ -939,8 +954,13 @@ async def test_hang_up_before_input_ends(
     live_session: conversation.LiveSession,
     audio_input: MockAudioInput,
     audio_output: Mock,
+    output: tuple[dict[str, Any], ...],
+    responses: int,
 ) -> None:
-    """Test the model does not respond to a hang-up while the audio still runs."""
+    """Test a hang-up while the audio still runs.
+
+    The model only responds to the result when it did not speak yet.
+    """
 
     def hang_up() -> None:
         audio_output.hung_up = True
@@ -949,9 +969,9 @@ async def test_hang_up_before_input_ends(
     task = hass.async_create_task(conversation.async_converse_live(hass, live_session))
     mock_connection.receive(
         _committed("user_1"),
-        _user_transcript("user_1", "Bye."),
+        _user_transcript("user_1", "What is 5 + 5?"),
         _response_created("resp_1"),
-        _response_done("resp_1", _function_call("item_1", "call_1", "hang_up", "{}")),
+        _response_done("resp_1", *output),
     )
     await _async_wait_for(
         lambda: mock_connection.conversation.item.create.await_count == 1
@@ -959,12 +979,12 @@ async def test_hang_up_before_input_ends(
     for _ in range(10):
         await asyncio.sleep(0)
     assert not task.done()
-    mock_connection.response.create.assert_not_called()
+    assert mock_connection.response.create.await_count == responses
 
     audio_input.end()
     await task
 
-    mock_connection.response.create.assert_not_called()
+    assert mock_connection.response.create.await_count == responses
 
 
 @pytest.mark.usefixtures("mock_init_live_component", "mock_connect")
@@ -975,7 +995,7 @@ async def test_hang_up_without_speech(
     live_session: conversation.LiveSession,
     audio_output: Mock,
 ) -> None:
-    """Test the model hangs up without last words. The session ends."""
+    """Test the model hangs up before its last words. The session ends."""
     task = hass.async_create_task(conversation.async_converse_live(hass, live_session))
     mock_connection.receive(
         _committed("user_1"),
@@ -987,7 +1007,9 @@ async def test_hang_up_without_speech(
 
     audio_output.async_hang_up.assert_called_once_with()
     audio_output.async_write.assert_not_called()
-    mock_connection.response.create.assert_not_called()
+    # The entity asks for the last words. The hang-up ended the audio of the
+    # user, so nobody hears them.
+    mock_connection.response.create.assert_awaited_once_with(response=omit)
     assert _chat_log_content(chat_log) == [
         ("user", "Bye."),
         ("tool_calls", [("hang_up", {})]),

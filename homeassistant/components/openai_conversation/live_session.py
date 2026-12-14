@@ -94,6 +94,8 @@ class _ToolCalls:
     """Tool calls of one response of the model."""
 
     tool_calls: list[llm.ToolInput]
+    spoke: bool
+    """If the response also had speech."""
 
 
 @dataclass(slots=True)
@@ -438,7 +440,8 @@ class OpenAILiveSession:
                 if item.type == "function_call"
             ]
         ):
-            self._async_queue_content(_ToolCalls(tool_calls))
+            spoke = any(item.type == "message" for item in response.output or [])
+            self._async_queue_content(_ToolCalls(tool_calls, spoke))
 
     @callback
     def _async_queue_assistant_speech(
@@ -533,15 +536,15 @@ class OpenAILiveSession:
                     ),
                 }
             )
-        if (
-            self._session.audio_output.hung_up
-            or self._input_ended.is_set()
-            or self._response_expected
-        ):
-            # The session ends, or the user spoke during the tool calls and
+        if self._input_ended.is_set() or self._response_expected:
+            # The session ended, or the user spoke during the tool calls and
             # the server already started the response to that
             return
-        # The model only uses the results in a new response
+        if self._session.audio_output.hung_up and content.spoke:
+            # The model said its last words before it hung up
+            return
+        # The model only uses the results in a new response. A model that hung
+        # up before it spoke says its last words in that response.
         await self._async_create_response(connection)
 
     @callback
