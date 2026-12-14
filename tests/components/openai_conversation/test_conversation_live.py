@@ -3,7 +3,6 @@
 import asyncio
 import base64
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Generator
-from contextlib import asynccontextmanager
 from types import MappingProxyType
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, Mock, call, patch
@@ -53,15 +52,29 @@ class MockRealtimeConnection:
         self.closed = False
         self.session = Mock(update=AsyncMock())
         self.input_audio_buffer = Mock(append=AsyncMock())
-        self.conversation = Mock(item=Mock(create=AsyncMock(), truncate=AsyncMock()))
+        self.conversation = Mock(
+            item=Mock(
+                create=AsyncMock(side_effect=self._create_item), truncate=AsyncMock()
+            )
+        )
         self.response = Mock(create=AsyncMock())
+
+    async def _create_item(self, item: dict[str, Any]) -> None:
+        """Confirm a new item of the conversation, like the API."""
+        self.receive(
+            {"type": "conversation.item.done", "event_id": "event", "item": item}
+        )
+
+    async def close(self) -> None:
+        """Close the connection from the side of the entity."""
+        self.closed = True
 
     def receive(self, *events: dict[str, Any] | Exception) -> None:
         """Give events of the API to the session. An exception breaks the connection."""
         for event in events:
             self._events.put_nowait(event)
 
-    def close(self) -> None:
+    def disconnect(self) -> None:
         """Close the connection from the side of the API."""
         self._events.put_nowait(None)
 
@@ -175,14 +188,13 @@ def mock_connection() -> MockRealtimeConnection:
 def mock_connect(mock_connection: MockRealtimeConnection) -> Generator[MagicMock]:
     """Mock connecting to the Realtime API."""
 
-    @asynccontextmanager
-    async def connect(**kwargs: Any) -> AsyncIterator[MockRealtimeConnection]:
+    async def enter() -> MockRealtimeConnection:
         if mock_connection.connect_error is not None:
             raise mock_connection.connect_error
-        try:
-            yield mock_connection
-        finally:
-            mock_connection.closed = True
+        return mock_connection
+
+    def connect(**kwargs: Any) -> Mock:
+        return Mock(enter=enter)
 
     with patch(
         "openai.resources.realtime.realtime.AsyncRealtime.connect",
@@ -201,6 +213,7 @@ def audio_input() -> MockAudioInput:
 def audio_output(audio_input: MockAudioInput) -> Mock:
     """Return the audio output of the caller. A hang-up ends the audio of the user."""
     output = Mock(spec=["async_start", "async_write", "async_clear", "async_hang_up"])
+    output.async_clear.return_value = 0
     output.async_hang_up.side_effect = audio_input.end
     return output
 
@@ -440,7 +453,8 @@ async def test_speech_in_both_directions(
     await task
 
     mock_connect.assert_called_once_with(model="gpt-realtime-2.1")
-    assert mock_connection.closed
+    # The entity does not wait until the connection is closed
+    await _async_wait_for(lambda: mock_connection.closed)
     mock_connection.session.update.assert_awaited_once()
     assert mock_connection.session.update.call_args.kwargs["event_id"] == (
         "session_update"
@@ -562,14 +576,36 @@ async def test_start_message(
 
 @pytest.mark.usefixtures("mock_init_live_component", "mock_connect")
 @pytest.mark.parametrize(
-    ("seconds_played", "truncate_calls"),
+    ("dropped", "truncate_calls", "heard"),
     [
         pytest.param(
-            0.4,
-            [call(item_id="item_1", content_index=0, audio_end_ms=400)],
-            id="during_speech",
+            # 1.25 of the 1.5 seconds: all of the second message, half of the first
+            60000,
+            [
+                call(item_id="item_2", content_index=0, audio_end_ms=0),
+                call(item_id="item_1", content_index=0, audio_end_ms=250),
+            ],
+            [("assistant", "Once upon")],
+            id="during_first_message",
         ),
-        pytest.param(2, [], id="after_speech"),
+        pytest.param(
+            24000,
+            [call(item_id="item_2", content_index=0, audio_end_ms=500)],
+            [
+                ("assistant", "Once upon a time"),
+                ("assistant", "there was a dragon."),
+            ],
+            id="during_second_message",
+        ),
+        pytest.param(
+            0,
+            [],
+            [
+                ("assistant", "Once upon a time"),
+                ("assistant", "there was a dragon. It learned to bake."),
+            ],
+            id="after_speech",
+        ),
     ],
 )
 async def test_interrupt(
@@ -579,53 +615,103 @@ async def test_interrupt(
     live_session: conversation.LiveSession,
     audio_input: MockAudioInput,
     audio_output: Mock,
-    seconds_played: float,
+    dropped: int,
     truncate_calls: list[Any],
+    heard: list[tuple[str, str]],
 ) -> None:
-    """Test the user talks over the speech of the model."""
+    """Test the user talks over a response of the model."""
+    audio_output.async_clear.return_value = dropped
+    half_second = bytes(24000)
     one_second = bytes(48000)
 
-    with patch(f"{LIVE_SESSION}.monotonic", return_value=100.0) as mock_monotonic:
-        task = hass.async_create_task(
-            conversation.async_converse_live(hass, live_session)
-        )
-        mock_connection.receive(
-            _committed("user_1"),
-            _user_transcript("user_1", "Tell me a story."),
-            _response_created("resp_1"),
-            _audio("resp_1", "item_1", one_second),
-            _transcript_delta("resp_1", "item_1", "Once upon a time"),
-        )
-        await _async_wait_for(lambda: audio_output.async_write.call_count == 1)
+    task = hass.async_create_task(conversation.async_converse_live(hass, live_session))
+    mock_connection.receive(
+        _committed("user_1"),
+        _user_transcript("user_1", "Tell me a story."),
+        _response_created("resp_1"),
+        _audio("resp_1", "item_1", half_second),
+        _transcript_delta("resp_1", "item_1", "Once upon a time"),
+        _audio("resp_1", "item_2", one_second),
+        _transcript_delta(
+            "resp_1", "item_2", "there was a dragon. It learned to bake."
+        ),
+        _speech_started("user_2"),
+        # The server sent this before it cancelled the response
+        _audio("resp_1", "item_2", b"late audio"),
+        _transcript_done("resp_1", "item_1", "Once upon a time"),
+        _transcript_done("resp_1", "item_2", "there was a dragon. It learned to bake."),
+        _response_done(
+            "resp_1",
+            _message("item_1", "Once upon a time"),
+            _message("item_2", "there was a dragon. It learned to bake."),
+            status="cancelled",
+        ),
+        _committed("user_2"),
+        _user_transcript("user_2", "Stop."),
+        _response_created("resp_2"),
+        _audio("resp_2", "item_3", b"okay"),
+        _transcript_done("resp_2", "item_3", "Okay."),
+        _response_done("resp_2", _message("item_3", "Okay.")),
+    )
+    await _async_wait_for(lambda: audio_output.async_write.call_count == 3)
+    audio_input.end()
+    await task
 
-        mock_monotonic.return_value = 100.0 + seconds_played
-        mock_connection.receive(
-            _speech_started("user_2"),
-            # The server sent this before it cancelled the response
-            _audio("resp_1", "item_1", b"late audio"),
-            _transcript_done("resp_1", "item_1", "Once upon a time"),
-            _response_done(
-                "resp_1", _message("item_1", "Once upon a time"), status="cancelled"
-            ),
-            _committed("user_2"),
-            _user_transcript("user_2", "Stop."),
-            _response_created("resp_2"),
-            _audio("resp_2", "item_2", b"okay"),
-            _transcript_done("resp_2", "item_2", "Okay."),
-            _response_done("resp_2", _message("item_2", "Okay.")),
-        )
-        await _async_wait_for(lambda: audio_output.async_write.call_count == 2)
-        audio_input.end()
-        await task
-
-    assert audio_output.async_clear.call_count == len(truncate_calls)
+    audio_output.async_clear.assert_called_once_with()
     assert mock_connection.conversation.item.truncate.await_args_list == truncate_calls
-    assert audio_output.async_write.call_args_list == [call(one_second), call(b"okay")]
+    assert audio_output.async_write.call_args_list == [
+        call(half_second),
+        call(one_second),
+        call(b"okay"),
+    ]
+    # The chat log has the part of the response that the user heard
+    assert _chat_log_content(chat_log) == [
+        ("user", "Tell me a story."),
+        *heard,
+        ("user", "Stop."),
+        ("assistant", "Okay."),
+    ]
+
+
+@pytest.mark.usefixtures("mock_init_live_component", "mock_connect")
+async def test_interrupt_after_response(
+    hass: HomeAssistant,
+    chat_log: conversation.ChatLog,
+    mock_connection: MockRealtimeConnection,
+    live_session: conversation.LiveSession,
+    audio_input: MockAudioInput,
+    audio_output: Mock,
+) -> None:
+    """Test the user talks over speech of a response that the model ended."""
+    audio_output.async_clear.return_value = 12000
+
+    task = hass.async_create_task(conversation.async_converse_live(hass, live_session))
+    mock_connection.receive(
+        _committed("user_1"),
+        _user_transcript("user_1", "Tell me a story."),
+        _response_created("resp_1"),
+        _audio("resp_1", "item_1", bytes(48000)),
+        _transcript_done("resp_1", "item_1", "Once upon a time"),
+        _response_done("resp_1", _message("item_1", "Once upon a time")),
+        _speech_started("user_2"),
+        # Nothing is queued when the user speaks again
+        _speech_started("user_3"),
+    )
+    await _async_wait_for(
+        lambda: mock_connection.conversation.item.truncate.await_count == 1
+    )
+    await mock_connection.async_wait_received()
+    audio_input.end()
+    await task
+
+    audio_output.async_clear.assert_called_once_with()
+    mock_connection.conversation.item.truncate.assert_awaited_once_with(
+        item_id="item_1", content_index=0, audio_end_ms=750
+    )
+    # The chat log already had the transcript of the response
     assert _chat_log_content(chat_log) == [
         ("user", "Tell me a story."),
         ("assistant", "Once upon a time"),
-        ("user", "Stop."),
-        ("assistant", "Okay."),
     ]
 
 
@@ -785,7 +871,7 @@ async def test_hang_up_after_goodbye(
             "output": '{"data":{"success":true},"error":false}',
         }
     )
-    # The model already said goodbye
+    # The session ended, so the model does not respond to the result
     mock_connection.response.create.assert_not_called()
     assert _chat_log_content(chat_log) == [
         ("user", "Bye."),
@@ -796,14 +882,14 @@ async def test_hang_up_after_goodbye(
 
 
 @pytest.mark.usefixtures("mock_init_live_component", "mock_connect")
-async def test_hang_up_before_goodbye(
+async def test_hang_up_without_speech(
     hass: HomeAssistant,
     chat_log: conversation.ChatLog,
     mock_connection: MockRealtimeConnection,
     live_session: conversation.LiveSession,
     audio_output: Mock,
 ) -> None:
-    """Test the model hangs up first. It still says goodbye before the session ends."""
+    """Test the model hangs up without last words. The session ends."""
     task = hass.async_create_task(conversation.async_converse_live(hass, live_session))
     mock_connection.receive(
         _committed("user_1"),
@@ -811,25 +897,15 @@ async def test_hang_up_before_goodbye(
         _response_created("resp_1"),
         _response_done("resp_1", _function_call("item_1", "call_1", "hang_up", "{}")),
     )
-    await _async_wait_for(lambda: mock_connection.response.create.await_count == 1)
-    audio_output.async_hang_up.assert_called_once_with()
-    assert not task.done()
-
-    mock_connection.receive(
-        _response_created("resp_2"),
-        _audio("resp_2", "item_2", b"goodbye"),
-        _transcript_done("resp_2", "item_2", "Goodbye!"),
-        _response_done("resp_2", _message("item_2", "Goodbye!")),
-    )
     await task
 
-    mock_connection.response.create.assert_awaited_once_with(response=omit)
-    audio_output.async_write.assert_called_once_with(b"goodbye")
+    audio_output.async_hang_up.assert_called_once_with()
+    audio_output.async_write.assert_not_called()
+    mock_connection.response.create.assert_not_called()
     assert _chat_log_content(chat_log) == [
         ("user", "Bye."),
         ("tool_calls", [("hang_up", {})]),
         ("tool_result", "hang_up", {"success": True}),
-        ("assistant", "Goodbye!"),
     ]
 
 
@@ -849,7 +925,8 @@ async def test_input_ends_without_speech(
     audio_output.async_start.assert_called_once_with(OUTPUT_FORMAT)
     audio_output.async_write.assert_not_called()
     mock_connection.response.create.assert_not_called()
-    assert mock_connection.closed
+    # The entity does not wait until the connection is closed
+    await _async_wait_for(lambda: mock_connection.closed)
 
 
 @pytest.mark.usefixtures("mock_init_live_component", "mock_connect")
@@ -861,38 +938,29 @@ async def test_input_ends_during_response(
     audio_input: MockAudioInput,
     audio_output: Mock,
 ) -> None:
-    """Test the model finishes its response after the audio of the user ended."""
+    """Test the session does not wait for a response that nobody hears."""
     task = hass.async_create_task(conversation.async_converse_live(hass, live_session))
     mock_connection.receive(
         _committed("user_1"),
         _user_transcript("user_1", "Tell me a joke."),
         _response_created("resp_1"),
         _audio("resp_1", "item_1", b"audio1"),
+        _transcript_delta("resp_1", "item_1", "Why did the"),
     )
     await _async_wait_for(lambda: audio_output.async_write.call_count == 1)
     audio_input.end()
-    for _ in range(10):
-        await asyncio.sleep(0)
-    assert not task.done()
-
-    mock_connection.receive(
-        _audio("resp_1", "item_1", b"audio2"),
-        _transcript_done("resp_1", "item_1", "Why did the chicken cross the road?"),
-        _response_done(
-            "resp_1", _message("item_1", "Why did the chicken cross the road?")
-        ),
-    )
     await task
 
-    assert audio_output.async_write.call_args_list == [call(b"audio1"), call(b"audio2")]
+    audio_output.async_write.assert_called_once_with(b"audio1")
+    # The chat log has what the model said until then
     assert _chat_log_content(chat_log) == [
         ("user", "Tell me a joke."),
-        ("assistant", "Why did the chicken cross the road?"),
+        ("assistant", "Why did the"),
     ]
 
 
 @pytest.mark.usefixtures("mock_init_live_component", "mock_connect")
-async def test_response_does_not_finish(
+async def test_input_ends_before_user_transcript(
     hass: HomeAssistant,
     chat_log: conversation.ChatLog,
     mock_connection: MockRealtimeConnection,
@@ -900,26 +968,77 @@ async def test_response_does_not_finish(
     audio_input: MockAudioInput,
     audio_output: Mock,
 ) -> None:
-    """Test the session ends when the model does not finish in time."""
-    with patch(f"{LIVE_SESSION}.LIVE_FINISH_TIMEOUT", 0.01):
-        task = hass.async_create_task(
-            conversation.async_converse_live(hass, live_session)
-        )
-        mock_connection.receive(
-            _committed("user_1"),
-            _user_transcript("user_1", "Tell me a joke."),
-            _response_created("resp_1"),
-            _audio("resp_1", "item_1", b"audio1"),
-            _transcript_delta("resp_1", "item_1", "Why did the"),
-        )
-        await _async_wait_for(lambda: audio_output.async_write.call_count == 1)
-        audio_input.end()
-        await task
+    """Test the session waits for the transcript of what the user said last."""
+    task = hass.async_create_task(conversation.async_converse_live(hass, live_session))
+    mock_connection.receive(_committed("user_1"))
+    await mock_connection.async_wait_received()
+    audio_input.end()
+    mock_connection.receive(
+        # The model responds to nobody
+        _response_created("resp_1"),
+        _audio("resp_1", "item_1", b"audio1"),
+        _transcript_done("resp_1", "item_1", "Why did the chicken cross the road?"),
+        _response_done(
+            "resp_1",
+            _message("item_1", "Why did the chicken cross the road?"),
+            _function_call("item_2", "call_1", "hang_up", "{}"),
+        ),
+    )
+    await mock_connection.async_wait_received()
+    assert not task.done()
 
-    # The chat log has what the model said until then
+    mock_connection.receive(_user_transcript("user_1", "Tell me a joke."))
+    await task
+
+    audio_output.async_write.assert_not_called()
+    audio_output.async_hang_up.assert_not_called()
+    assert _chat_log_content(chat_log) == [("user", "Tell me a joke.")]
+
+
+@pytest.mark.usefixtures("mock_init_live_component", "mock_connect")
+async def test_input_ends_during_tool_call(
+    hass: HomeAssistant,
+    chat_log: conversation.ChatLog,
+    mock_connection: MockRealtimeConnection,
+    live_session: conversation.LiveSession,
+    audio_input: MockAudioInput,
+    audio_output: Mock,
+) -> None:
+    """Test the session waits for a tool call, and not for a response to it."""
+    tool = WeatherTool()
+    tool.release.clear()
+    live_session.llm_api = llm.StaticAPI(
+        hass=hass,
+        id="doorbell",
+        name="Doorbell",
+        api_prompt="You answer the door.",
+        tools=[conversation.LiveHangUpTool(audio_output), tool],
+    )
+
+    task = hass.async_create_task(conversation.async_converse_live(hass, live_session))
+    mock_connection.receive(
+        _committed("user_1"),
+        _user_transcript("user_1", "What is the weather in Paris?"),
+        _response_created("resp_1"),
+        _response_done(
+            "resp_1",
+            _function_call("item_1", "call_1", "get_weather", '{"location":"Paris"}'),
+        ),
+    )
+    await tool.called.wait()
+    audio_input.end()
+    for _ in range(10):
+        await asyncio.sleep(0)
+    assert not task.done()
+
+    tool.release.set()
+    await task
+
+    mock_connection.response.create.assert_not_called()
     assert _chat_log_content(chat_log) == [
-        ("user", "Tell me a joke."),
-        ("assistant", "Why did the"),
+        ("user", "What is the weather in Paris?"),
+        ("tool_calls", [("get_weather", {"location": "Paris"})]),
+        ("tool_result", "get_weather", {"weather": "sunny"}),
     ]
 
 
@@ -1039,14 +1158,15 @@ async def test_api_error(
     """Test an error of the API ends the session with an error."""
     for event in events:
         if event is None:
-            mock_connection.close()
+            mock_connection.disconnect()
         else:
             mock_connection.receive(event)
 
     with pytest.raises(HomeAssistantError, match=f"^{message}$"):
         await conversation.async_converse_live(hass, live_session)
 
-    assert mock_connection.closed
+    # The entity does not wait until the connection is closed
+    await _async_wait_for(lambda: mock_connection.closed)
     # The session did not wait for the audio of the user to end
     audio_input.end()
 
@@ -1103,10 +1223,62 @@ async def test_cancel(
     with pytest.raises(asyncio.CancelledError):
         await task
 
-    assert mock_connection.closed
+    # The entity does not wait until the connection is closed
+    await _async_wait_for(lambda: mock_connection.closed)
     assert _chat_log_content(chat_log)[:2] == [
         ("user", "Tell me a joke."),
         ("assistant", "Why did the"),
+    ]
+
+
+@pytest.mark.usefixtures("mock_init_live_component", "mock_connect")
+async def test_cancel_during_tool_call(
+    hass: HomeAssistant,
+    chat_log: conversation.ChatLog,
+    mock_connection: MockRealtimeConnection,
+    live_session: conversation.LiveSession,
+    audio_input: MockAudioInput,
+    audio_output: Mock,
+) -> None:
+    """Test a cancel after the user ended the session, while a tool runs."""
+    tool = WeatherTool()
+    tool.release.clear()
+    live_session.llm_api = llm.StaticAPI(
+        hass=hass,
+        id="doorbell",
+        name="Doorbell",
+        api_prompt="You answer the door.",
+        tools=[conversation.LiveHangUpTool(audio_output), tool],
+    )
+
+    task = hass.async_create_task(conversation.async_converse_live(hass, live_session))
+    mock_connection.receive(
+        _committed("user_1"),
+        _user_transcript("user_1", "What is the weather in Paris?"),
+        _response_created("resp_1"),
+        _response_done(
+            "resp_1",
+            _function_call("item_1", "call_1", "get_weather", '{"location":"Paris"}'),
+        ),
+        _committed("user_2"),
+        _user_transcript("user_2", "Never mind."),
+    )
+    await tool.called.wait()
+    await mock_connection.async_wait_received()
+    audio_input.end()
+    for _ in range(10):
+        await asyncio.sleep(0)
+
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    # Each tool call has a result, and the chat log has all that was said
+    assert _chat_log_content(chat_log) == [
+        ("user", "What is the weather in Paris?"),
+        ("tool_calls", [("get_weather", {"location": "Paris"})]),
+        ("tool_result", "get_weather", {"error": "The session ended"}),
+        ("user", "Never mind."),
     ]
 
 

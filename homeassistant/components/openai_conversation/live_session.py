@@ -6,13 +6,13 @@ from collections.abc import AsyncGenerator, Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
 import json
-from time import monotonic
 from typing import Any, Final
 
 import audioop  # pylint: disable=deprecated-module
 from openai import Omit, omit
 from openai.resources.realtime.realtime import AsyncRealtimeConnection
 from openai.types.realtime import (
+    ConversationItemDone,
     ConversationItemInputAudioTranscriptionCompletedEvent,
     ConversationItemInputAudioTranscriptionFailedEvent,
     ConversationItemParam,
@@ -64,16 +64,9 @@ MS_PER_AUDIO_CHUNK = 40
 # Seconds to wait for the connection to the Realtime API
 CONNECT_TIMEOUT = 10
 
-# Seconds a live session waits for the model to finish after the input ended
-LIVE_FINISH_TIMEOUT = 20
-
 # Seconds that content of the model waits for the transcript of the user that
 # spoke before it. The transcript comes from another model than the response.
 TRANSCRIPT_TIMEOUT = 3
-
-# Seconds to wait for the audio of the user to end after a tool call. A tool
-# can hang up, and the audio then ends a moment after the tool returns.
-HANG_UP_GRACE = 0.1
 
 # The API reports an error in a command with the ID of that command
 SESSION_UPDATE_EVENT_ID = "session_update"
@@ -102,24 +95,16 @@ class _ToolCalls:
     """Tool calls of one response of the model."""
 
     tool_calls: list[llm.ToolInput]
-    spoke: bool
-    """If the model also spoke in the response."""
 
 
 @dataclass(slots=True)
-class _QueuedSpeech:
-    """Speech of the model that the audio output did not play to its end."""
+class _WrittenSpeech:
+    """Speech of the model that the audio output got."""
 
     item_id: str
     content_index: int
-    starts_at: float
-    """Monotonic time at which the audio output starts to play it."""
-    seconds: float = 0.0
-
-    @property
-    def ends_at(self) -> float:
-        """Return the monotonic time at which the audio output played all of it."""
-        return self.starts_at + self.seconds
+    size: int = 0
+    """Number of bytes."""
 
 
 class OpenAILiveSession:
@@ -143,13 +128,15 @@ class OpenAILiveSession:
         self._session = session
         self._voice = voice
         self._input_ended = asyncio.Event()
-        # Set while the model does not respond and the chat log is up to date
-        self._idle = asyncio.Event()
-        self._idle.set()
         self._response_expected = False
         self._response_id: str | None = None
         self._interrupted_response_id: str | None = None
-        self._queued_speech: list[_QueuedSpeech] = []
+        # Speech since the last time the user interrupted
+        self._written_speech: list[_WrittenSpeech] = []
+        # The part that the user heard of speech that the user interrupted
+        self._heard: dict[tuple[str, int], float] = {}
+        # Tool calls with a result that the server did not confirm yet
+        self._sent_tool_results: set[str] = set()
         self._user_speech: dict[str, _UserSpeech] = {}
         self._assistant_transcripts: dict[tuple[str, int], str] = {}
         # Content for the chat log, in the order of the conversation
@@ -157,9 +144,12 @@ class OpenAILiveSession:
             asyncio.Queue()
         )
         self._content_count = 0
+        # Set while the chat log has all content
+        self._written = asyncio.Event()
+        self._written.set()
 
     async def async_run(self, connection: AsyncRealtimeConnection) -> None:
-        """Hold the session until the input ends and the model is done."""
+        """Hold the session until the audio of the user ends."""
         await connection.session.update(
             session=self._session_config(), event_id=SESSION_UPDATE_EVENT_ID
         )
@@ -191,17 +181,18 @@ class OpenAILiveSession:
         try:
             await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             if self._input_ended.is_set() and not (receiver.done() or writer.done()):
-                # The model can still say goodbye
-                with suppress(TimeoutError):
-                    async with asyncio.timeout(LIVE_FINISH_TIMEOUT):
-                        idle = self._hass.async_create_task(self._idle.wait())
-                        try:
-                            await asyncio.wait(
-                                (receiver, writer, idle),
-                                return_when=asyncio.FIRST_COMPLETED,
-                            )
-                        finally:
-                            idle.cancel()
+                # The model calls its tools after its response, so a hang up
+                # comes after the last speech. Nobody hears a response that
+                # still runs. Only a tool call or a transcript of the user can
+                # still be on its way to the chat log.
+                written = self._hass.async_create_task(self._written.wait())
+                try:
+                    await asyncio.wait(
+                        (receiver, writer, written),
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                finally:
+                    written.cancel()
             for task in tasks:
                 if task.done():
                     # Raise its error
@@ -214,7 +205,7 @@ class OpenAILiveSession:
                 task.cancel()
             # The tasks that ended raised their error above
             await asyncio.gather(*tasks, return_exceptions=True)
-            await self._async_add_remaining_speech()
+            self._async_add_remaining_content()
 
     def _session_config(self) -> RealtimeSessionCreateRequestParam:
         """Create the configuration of the Realtime session."""
@@ -255,16 +246,7 @@ class OpenAILiveSession:
     ) -> None:
         """Ask the model to respond."""
         self._response_expected = True
-        self._async_update_idle()
         await connection.response.create(response=response)
-
-    @callback
-    def _async_update_idle(self) -> None:
-        """Set if the session can end when the input ended."""
-        if self._response_expected or self._content_count:
-            self._idle.clear()
-        else:
-            self._idle.set()
 
     async def _async_send_audio(self, connection: AsyncRealtimeConnection) -> None:
         """Send the audio of the user until it ends."""
@@ -296,6 +278,16 @@ class OpenAILiveSession:
         self, connection: AsyncRealtimeConnection, event: RealtimeServerEvent
     ) -> None:
         """Handle an event of the API."""
+        if self._input_ended.is_set() and not isinstance(
+            event,
+            (
+                ConversationItemInputAudioTranscriptionCompletedEvent,
+                ConversationItemInputAudioTranscriptionFailedEvent,
+                RealtimeErrorEvent,
+            ),
+        ):
+            # Nobody hears what the model does after the session ended
+            return
         if isinstance(event, ResponseAudioDeltaEvent):
             if event.response_id != self._interrupted_response_id:
                 self._async_write_speech(event)
@@ -308,10 +300,9 @@ class OpenAILiveSession:
             )
         elif isinstance(event, ResponseAudioTranscriptDoneEvent):
             # Also sent for a response that the user interrupted
-            transcript = self._assistant_transcripts.pop(
-                (event.item_id, event.content_index), ""
-            )
-            self._async_queue_assistant_speech(event.transcript or transcript)
+            key = (event.item_id, event.content_index)
+            transcript = self._assistant_transcripts.pop(key, "")
+            self._async_queue_assistant_speech(key, event.transcript or transcript)
         elif isinstance(event, InputAudioBufferSpeechStartedEvent):
             await self._async_interrupt(connection)
         elif isinstance(event, InputAudioBufferCommittedEvent):
@@ -328,9 +319,20 @@ class OpenAILiveSession:
         elif isinstance(event, ResponseCreatedEvent):
             self._response_id = event.response.id
             self._response_expected = True
-            self._async_update_idle()
         elif isinstance(event, ResponseDoneEvent):
             self._async_handle_response_done(event)
+        elif isinstance(event, ConversationItemDone):
+            item = event.item
+            if (
+                item.type == "function_call_output"
+                and item.call_id in self._sent_tool_results
+            ):
+                self._sent_tool_results.remove(item.call_id)
+                # The model only uses the results in a new response. If the
+                # user spoke during the tool calls, the server already started
+                # a response.
+                if not self._sent_tool_results and not self._response_expected:
+                    await self._async_create_response(connection)
         elif isinstance(event, RealtimeErrorEvent):
             if event.error.event_id == SESSION_UPDATE_EVENT_ID:
                 # The session has no prompt and no tools
@@ -343,23 +345,16 @@ class OpenAILiveSession:
     @callback
     def _async_write_speech(self, event: ResponseAudioDeltaEvent) -> None:
         """Send speech of the model to the audio output."""
-        chunk = base64.b64decode(event.delta)
-        now = monotonic()
-        queued = self._queued_speech
+        if not (chunk := base64.b64decode(event.delta)):
+            return
+        written = self._written_speech
         if (
-            not queued
-            or queued[-1].item_id != event.item_id
-            or queued[-1].content_index != event.content_index
+            not written
+            or written[-1].item_id != event.item_id
+            or written[-1].content_index != event.content_index
         ):
-            # The audio output plays at real time, after the speech before
-            starts_at = max(now, queued[-1].ends_at) if queued else now
-            self._queued_speech = queued = [
-                speech for speech in queued if speech.ends_at > now
-            ]
-            queued.append(
-                _QueuedSpeech(event.item_id, event.content_index, starts_at=starts_at)
-            )
-        queued[-1].seconds += len(chunk) / (LIVE_SAMPLE_RATE * LIVE_SAMPLE_WIDTH)
+            written.append(_WrittenSpeech(event.item_id, event.content_index))
+        written[-1].size += len(chunk)
         self._session.audio_output.async_write(chunk)
 
     async def _async_interrupt(self, connection: AsyncRealtimeConnection) -> None:
@@ -369,17 +364,21 @@ class OpenAILiveSession:
         the speech the user heard, so tell it.
         """
         self._interrupted_response_id = self._response_id
-        now = monotonic()
-        queued = [speech for speech in self._queued_speech if speech.ends_at > now]
-        self._queued_speech = []
-        if not queued:
+        written, self._written_speech = self._written_speech, []
+        if not written:
             return
-        self._session.audio_output.async_clear()
-        for speech in queued:
+        dropped = self._session.audio_output.async_clear()
+        # The audio output dropped the end of the speech
+        for speech in reversed(written):
+            if dropped <= 0:
+                break
+            heard = max(0, speech.size - dropped)
+            dropped -= speech.size
+            self._heard[(speech.item_id, speech.content_index)] = heard / speech.size
             await connection.conversation.item.truncate(
                 item_id=speech.item_id,
                 content_index=speech.content_index,
-                audio_end_ms=max(0, int((now - speech.starts_at) * 1000)),
+                audio_end_ms=heard * 1000 // (LIVE_SAMPLE_RATE * LIVE_SAMPLE_WIDTH),
             )
 
     @callback
@@ -409,11 +408,11 @@ class OpenAILiveSession:
             raise HomeAssistantError(f"OpenAI response failed: {reason}")
 
         # The transcripts of a response end before the response ends
-        for transcript in self._assistant_transcripts.values():
-            self._async_queue_assistant_speech(transcript)
+        for key, transcript in self._assistant_transcripts.items():
+            self._async_queue_assistant_speech(key, transcript)
         self._assistant_transcripts.clear()
+        self._heard.clear()
 
-        output = response.output or []
         # A response that the user interrupted does not call its tools
         if response.status == "completed" and (
             tool_calls := [
@@ -422,20 +421,22 @@ class OpenAILiveSession:
                     tool_name=item.name,
                     tool_args=json.loads(item.arguments) if item.arguments else {},
                 )
-                for item in output
+                for item in response.output or []
                 if item.type == "function_call"
             ]
         ):
-            self._async_queue_content(
-                _ToolCalls(
-                    tool_calls, spoke=any(item.type == "message" for item in output)
-                )
-            )
-        self._async_update_idle()
+            self._async_queue_content(_ToolCalls(tool_calls))
 
     @callback
-    def _async_queue_assistant_speech(self, transcript: str) -> None:
+    def _async_queue_assistant_speech(
+        self, key: tuple[str, int], transcript: str
+    ) -> None:
         """Queue what the model said for the chat log."""
+        if (heard := self._heard.pop(key, None)) is not None:
+            # The API does not give the transcript of the part that the user
+            # heard. Take the same part of the words as of the audio.
+            words = transcript.split()
+            transcript = " ".join(words[: int(len(words) * heard)])
         if transcript := transcript.strip():
             self._async_queue_content(_AssistantSpeech(transcript))
 
@@ -445,8 +446,8 @@ class OpenAILiveSession:
     ) -> None:
         """Queue content for the chat log."""
         self._content_count += 1
+        self._written.clear()
         self._content.put_nowait(content)
-        self._async_update_idle()
 
     @callback
     def _async_set_user_transcript(self, item_id: str, transcript: str | None) -> None:
@@ -490,20 +491,31 @@ class OpenAILiveSession:
             else:
                 await self._async_call_tools(connection, content)
             self._content_count -= 1
-            self._async_update_idle()
+            if not self._content_count:
+                self._written.set()
 
     async def _async_call_tools(
         self, connection: AsyncRealtimeConnection, content: _ToolCalls
     ) -> None:
         """Call the tools that the model asks for and send the results."""
-        results = [
-            result
-            async for result in self._chat_log.async_add_delta_content_stream(
-                self._agent_id, _async_one_delta({"tool_calls": content.tool_calls})
-            )
-            if isinstance(result, conversation.ToolResultContent)
-        ]
+        try:
+            results = [
+                result
+                async for result in self._chat_log.async_add_delta_content_stream(
+                    self._agent_id,
+                    _async_one_delta({"tool_calls": content.tool_calls}),
+                )
+                if isinstance(result, conversation.ToolResultContent)
+            ]
+        except asyncio.CancelledError:
+            self._async_add_missing_tool_results(content.tool_calls)
+            raise
+        # The entity asks for the next response when the server confirms the
+        # results. A tool that hangs up ends the audio of the user a moment
+        # after it returns. The confirmation comes later than that, so the
+        # entity then knows that the session ended.
         for result in results:
+            self._sent_tool_results.add(result.tool_call_id)
             await connection.conversation.item.create(
                 item={
                     "type": "function_call_output",
@@ -513,32 +525,57 @@ class OpenAILiveSession:
                     ),
                 }
             )
-        if content.spoke:
-            # The model can say goodbye and hang up in one response. It then
-            # has nothing more to say.
-            with suppress(TimeoutError):
-                async with asyncio.timeout(HANG_UP_GRACE):
-                    await self._input_ended.wait()
-            if self._input_ended.is_set():
-                return
-        if self._response_expected:
-            # The user spoke during the tool calls, and the server already
-            # started the response to that
-            return
-        # The model only uses the results in a new response
-        await self._async_create_response(connection)
 
-    async def _async_add_remaining_speech(self) -> None:
-        """Add the speech that the chat log does not have yet."""
-        for transcript in self._assistant_transcripts.values():
-            self._async_queue_assistant_speech(transcript)
+    @callback
+    def _async_add_missing_tool_results(self, tool_calls: list[llm.ToolInput]) -> None:
+        """Give a result to the tool calls that the end of the session cancelled.
+
+        LLM providers refuse a tool call without a result.
+        """
+        log = self._chat_log.content
+        answered: set[str] = set()
+        index = len(log) - 1
+        while isinstance(content := log[index], conversation.ToolResultContent):
+            answered.add(content.tool_call_id)
+            index -= 1
+        if (
+            not isinstance(content, conversation.AssistantContent)
+            or content.tool_calls != tool_calls
+        ):
+            # The chat log does not have the tool calls
+            return
+        for tool_call in tool_calls:
+            if tool_call.id not in answered:
+                self._chat_log.async_add_assistant_content_without_tools(
+                    conversation.ToolResultContent(
+                        agent_id=self._agent_id,
+                        tool_call_id=tool_call.id,
+                        tool_name=tool_call.tool_name,
+                        result=llm.ToolResult(
+                            data={"error": "The session ended"}, error=True
+                        ),
+                    )
+                )
+
+    @callback
+    def _async_add_remaining_content(self) -> None:
+        """Add the content that the chat log does not have yet.
+
+        The session can end with a cancel, so this does not wait.
+        """
+        for key, transcript in self._assistant_transcripts.items():
+            self._async_queue_assistant_speech(key, transcript)
         self._assistant_transcripts.clear()
         while not self._content.empty():
             content = self._content.get_nowait()
             if isinstance(content, _UserSpeech):
                 self._async_add_user_speech(content)
             elif isinstance(content, _AssistantSpeech):
-                await self._async_add_assistant_speech(content)
+                self._chat_log.async_add_assistant_content_without_tools(
+                    conversation.AssistantContent(
+                        agent_id=self._agent_id, content=content.transcript
+                    )
+                )
 
 
 def _format_live_tool(
