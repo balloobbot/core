@@ -43,7 +43,7 @@ _OUTPUT_DRAIN_MARGIN = 2
 
 # Seconds without speech at the start of a session after which the entity gets
 # the listening message of the consumer
-_LISTENING_MESSAGE_SECONDS = 2
+_LISTENING_MESSAGE_SECONDS = 1
 # Seconds without speech after which the entity gets a system message
 _SILENCE_MESSAGE_SECONDS = 7
 # Seconds without speech after the system message, after which the session ends
