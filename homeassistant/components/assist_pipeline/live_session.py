@@ -55,6 +55,7 @@ class _PacedAudioOutput:
         """Initialize the output."""
         self._response_audio = response_audio
         self._hang_up = hang_up
+        self.hung_up = False
         self._queue = bytearray()
         self._bytes_per_second = 0
         self._bytes_per_chunk = 0
@@ -103,6 +104,7 @@ class _PacedAudioOutput:
     @callback
     def async_hang_up(self) -> None:
         """End the session. The queued speech is still sent."""
+        self.hung_up = True
         self._hang_up()
 
     async def async_drain(self) -> None:

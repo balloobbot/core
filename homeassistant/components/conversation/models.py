@@ -133,6 +133,9 @@ class ConversationInput:
 class LiveAudioOutput(Protocol):
     """Destination for the speech of a conversation entity in a live session."""
 
+    hung_up: bool
+    """True after async_hang_up was called, for example by a tool."""
+
     def async_start(self, pcm_format: PcmFormat) -> None:
         """Set the format of the raw PCM audio, once, before the first write."""
 

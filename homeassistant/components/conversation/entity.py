@@ -97,9 +97,10 @@ class ConversationEntity(RestoreEntity):
     ) -> None:
         """Hold a live session.
 
-        Return when the audio of the user has ended. After a hang up, finish
-        the response first. When the user ended the session, the speech is
-        dropped and the entity has LIVE_SESSION_CLOSE_TIMEOUT seconds to return.
+        Return when the audio of the user has ended. After a hang up
+        (session.audio_output.hung_up), finish the response first. Else the
+        user ended the session: the speech is dropped, and the entity has
+        LIVE_SESSION_CLOSE_TIMEOUT seconds to return.
         The chat log has no turns: add content in the order it happens.
         """
         raise NotImplementedError

@@ -64,7 +64,7 @@ COMMAND_TIMEOUT = 60
 # Seconds to wait for each message of the response of the model
 RESPONSE_TIMEOUT = 15
 
-# Seconds a live session waits for the model to finish after the input ended
+# Seconds a live session waits for the model to finish after a hang up
 LIVE_FINISH_TIMEOUT = 20
 
 # The transcript of the user can arrive in pieces; one that ends like this is
@@ -649,7 +649,7 @@ class _LiveSession:
             await asyncio.wait(
                 (receiver, input_ended), return_when=asyncio.FIRST_COMPLETED
             )
-            if not receiver.done():
+            if not receiver.done() and self._session.audio_output.hung_up:
                 # The model can still say goodbye
                 with suppress(TimeoutError):
                     async with asyncio.timeout(LIVE_FINISH_TIMEOUT):
