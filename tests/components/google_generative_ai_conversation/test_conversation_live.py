@@ -854,3 +854,109 @@ async def test_live_session_system_message(
         ),
         turn_complete=True,
     )
+
+
+@pytest.mark.usefixtures("mock_init_live_component", "mock_live_connect")
+async def test_live_session_lead_in(
+    hass: HomeAssistant, mock_live_session: MockLiveSession
+) -> None:
+    """Test that a live session sends soft noise before the audio of the user."""
+
+    async def audio() -> AsyncGenerator[bytes]:
+        yield b"\x01" * 1280
+
+    session = conversation.LiveSession(
+        context=Context(),
+        conversation_id=None,
+        device_id=None,
+        satellite_id=None,
+        language="en",
+        agent_id=AGENT_ID,
+        input_format=INPUT_FORMAT,
+        audio_input=audio(),
+        audio_output=Mock(hung_up=False),
+    )
+
+    with (
+        chat_session.async_get_chat_session(
+            hass, context=session.context
+        ) as session_of_chat,
+        conversation.async_get_chat_log(hass, session_of_chat),
+    ):
+        await conversation.async_converse_live(hass, session)
+
+    sent = [
+        call_.kwargs["audio"].data
+        for call_ in mock_live_session.send_realtime_input.await_args_list
+    ]
+    # One second of noise in chunks of 40 ms, then the audio of the user
+    assert len(sent) == 26
+    assert sent[-1] == b"\x01" * 1280
+    noise = b"".join(sent[:-1])
+    samples = [
+        int.from_bytes(noise[index : index + 2], "little", signed=True)
+        for index in range(0, len(noise), 2)
+    ]
+    assert len(samples) == 16000
+    assert max(samples) > 0 > min(samples)
+    assert all(-50 <= sample <= 50 for sample in samples)
+
+
+@pytest.mark.parametrize(("spoke", "results_sent"), [(True, 0), (False, 1)])
+@pytest.mark.usefixtures("mock_init_live_component", "mock_live_connect")
+async def test_live_session_hang_up_result(
+    hass: HomeAssistant,
+    mock_live_session: MockLiveSession,
+    spoke: bool,
+    results_sent: int,
+) -> None:
+    """Test that the model gets the result of a hang up only when it did not speak."""
+    audio_output = Mock(hung_up=False)
+
+    def hang_up() -> None:
+        audio_output.hung_up = True
+
+    audio_output.async_hang_up.side_effect = hang_up
+    step = [
+        LiveServerMessage(
+            tool_call=LiveServerToolCall(
+                function_calls=[FunctionCall(id="call-1", name="hang_up", args={})]
+            )
+        ),
+        TURN_COMPLETE,
+    ]
+    if spoke:
+        step.insert(0, _speech(b"audio1", "Done."))
+    mock_live_session.steps = [step]
+
+    async def audio() -> AsyncGenerator[bytes]:
+        yield bytes(320)
+        await asyncio.Event().wait()
+
+    session = conversation.LiveSession(
+        context=Context(),
+        conversation_id=None,
+        device_id=None,
+        satellite_id=None,
+        language="en",
+        agent_id=AGENT_ID,
+        input_format=INPUT_FORMAT,
+        audio_input=audio(),
+        audio_output=audio_output,
+    )
+
+    with (
+        chat_session.async_get_chat_session(
+            hass, context=session.context
+        ) as session_of_chat,
+        conversation.async_get_chat_log(hass, session_of_chat),
+    ):
+        task = hass.async_create_task(conversation.async_converse_live(hass, session))
+        while not audio_output.async_hang_up.called:
+            await asyncio.sleep(0)
+        for _ in range(10):
+            await asyncio.sleep(0)
+        assert mock_live_session.send_tool_response.await_count == results_sent
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
