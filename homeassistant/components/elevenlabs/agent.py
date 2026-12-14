@@ -24,7 +24,7 @@ AGENT_CONVERSATION_CONFIG = {
     "asr": {"user_input_audio_format": AGENT_AUDIO_FORMAT},
     "tts": {"agent_output_audio_format": AGENT_AUDIO_FORMAT},
     # The agent does not speak again by itself when the user is silent. The
-    # caller of a live session gives a notice about silence
+    # caller of a live session gives a system message about silence
     "turn": {"turn_timeout": -1},
     "conversation": {
         "max_duration_seconds": AGENT_MAX_DURATION,
