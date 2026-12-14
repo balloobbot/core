@@ -31,8 +31,8 @@ class AssistSatelliteEntityFeature(IntFlag):
     START_CONVERSATION = 2
     """Device supports starting conversations."""
 
-    START_LIVE_SESSION = 4
-    """Device supports starting live sessions."""
+    LIVE_SESSION = 4
+    """Device hears the user while it plays audio, so it can hold live sessions."""
 
 
 class AssistSatelliteService(StrEnum):

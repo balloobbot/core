@@ -2,6 +2,7 @@
 
 import asyncio
 from collections.abc import AsyncGenerator
+from unittest.mock import patch
 
 import pytest
 from pytest_homeassistant.typing import ClientSessionGenerator, WebSocketGenerator
@@ -214,6 +215,7 @@ async def test_live_session_clear_output(
 ) -> None:
     """Test queued speech is dropped when the user interrupts."""
     speech = b"\x01\x02" * 16000  # 1 second
+    dropped = 0
 
     async def audio() -> AsyncGenerator[bytes]:
         yield make_10ms_chunk(b"part1")
@@ -221,10 +223,11 @@ async def test_live_session_clear_output(
     async def handler(
         session: conversation.LiveSession, chat_log: conversation.ChatLog
     ) -> None:
+        nonlocal dropped
         session.audio_output.async_start(OUTPUT_FORMAT)
         session.audio_output.async_write(speech)
         await asyncio.sleep(0.2)
-        session.audio_output.async_clear()
+        dropped = session.audio_output.async_clear()
 
     live_agent.live_session_handler = handler
     events: list[assist_pipeline.PipelineEvent] = []
@@ -233,6 +236,51 @@ async def test_live_session_clear_output(
 
     # About 200 ms and the speech that was sent ahead, not the full second
     assert 0 < heard.count(b"\x01\x02") < 16000 // 2
+    # The rest of the second
+    assert len(speech) // 2 < dropped < len(speech)
+
+
+async def test_live_session_user_closes(
+    hass: HomeAssistant, live_agent: MockAudioConversationEntity
+) -> None:
+    """Test the queued speech is dropped when the user closes the session."""
+    speech = b"\x01\x02" * 32000  # 2 seconds
+    chat_logs: list[conversation.ChatLog] = []
+    cancelled = False
+
+    async def audio() -> AsyncGenerator[bytes]:
+        yield make_10ms_chunk(b"part1")
+
+    async def handler(
+        session: conversation.LiveSession, chat_log: conversation.ChatLog
+    ) -> None:
+        nonlocal cancelled
+        chat_logs.append(chat_log)
+        session.audio_output.async_start(OUTPUT_FORMAT)
+        session.audio_output.async_write(speech)
+        assert [chunk async for chunk in session.audio_input] == [
+            make_10ms_chunk(b"part1")
+        ]
+        # Speech after the end is ignored
+        session.audio_output.async_write(speech)
+        try:
+            # The entity does not return
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            cancelled = True
+            raise
+
+    live_agent.live_session_handler = handler
+    events: list[assist_pipeline.PipelineEvent] = []
+
+    with patch.object(conversation, "LIVE_SESSION_CLOSE_TIMEOUT", 0.1):
+        async with asyncio.timeout(1):
+            heard = await _async_run_live(hass, audio(), events)
+
+    assert cancelled
+    assert heard.count(b"\x01\x02") < 16000 // 2
+    assert events[-1].data == {"reason": "closed"}
+    assert "Error" not in str(chat_logs[0].content)
 
 
 async def test_live_session_error(
@@ -350,6 +398,7 @@ async def test_live_session_websocket(
     hass_ws_client: WebSocketGenerator,
     hass_client: ClientSessionGenerator,
     live_agent: MockAudioConversationEntity,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Test a live session of a WebSocket client, like a phone app."""
     speech = b"\x01\x02" * 1600  # 100 ms
@@ -392,6 +441,8 @@ async def test_live_session_websocket(
     data = msg["event"]["data"]
     assert data["live"] is True
     handler_id = data["runner_data"]["stt_binary_handler_id"]
+    # A live session has no fixed length
+    assert data["runner_data"]["timeout"] is None
 
     http_client = await hass_client()
     response = await http_client.get(data["tts_output"]["url"])
@@ -404,3 +455,9 @@ async def test_live_session_websocket(
     assert msg["event"]["type"] == "run-end"
     assert msg["event"]["data"] == {"reason": "hang_up"}
     assert start_messages == ["Hello"]
+
+    # Audio that was sent before the client saw the end is not an error
+    await client.send_bytes(bytes([handler_id]) + make_10ms_chunk(b"late"))
+    await client.send_json_auto_id({"type": "ping"})
+    assert (await client.receive_json())["type"] == "pong"
+    assert "non-existing handler" not in caplog.text

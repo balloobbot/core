@@ -112,7 +112,7 @@ class VoipAssistSatellite(VoIPEntity, AssistSatelliteEntity, RtpDatagramProtocol
     _attr_supported_features = (
         AssistSatelliteEntityFeature.ANNOUNCE
         | AssistSatelliteEntityFeature.START_CONVERSATION
-        | AssistSatelliteEntityFeature.START_LIVE_SESSION
+        | AssistSatelliteEntityFeature.LIVE_SESSION
     )
 
     def __init__(
@@ -154,6 +154,7 @@ class VoipAssistSatellite(VoIPEntity, AssistSatelliteEntity, RtpDatagramProtocol
         self._outgoing_live_session: bool = False
         self._live_start_message: str | None = None
         self._live_end_reason: str | None = None
+        self._live_session_open = False
 
     @property
     @override
@@ -411,7 +412,11 @@ class VoipAssistSatellite(VoIPEntity, AssistSatelliteEntity, RtpDatagramProtocol
         self._announcement = None
         self._outgoing_live_session = False
         self._live_start_message = None
-        if self._run_pipeline_task is not None:
+        if self._live_session_open:
+            # The session ends when the audio of the caller ends
+            _LOGGER.debug("Closing live session")
+            self._audio_queue.put_nowait(None)
+        elif self._run_pipeline_task is not None:
             _LOGGER.debug("Cancelling running pipeline")
             self._run_pipeline_task.cancel()
             # Clear it now rather than relying on the task's own cleanup, which
@@ -492,13 +497,18 @@ class VoipAssistSatellite(VoIPEntity, AssistSatelliteEntity, RtpDatagramProtocol
                 yield chunk
 
         try:
-            # The conversation entity speaks first, in place of the listening tone
-            await self.async_accept_pipeline_from_satellite(
-                audio_stream=audio_stream(),
-                context=Context(user_id=self.config_entry.data["user"]),
-                live=True,
-                live_start_message=start_message,
-            )
+            self._live_session_open = True
+            try:
+                # The conversation entity speaks first, in place of the
+                # listening tone
+                await self.async_accept_pipeline_from_satellite(
+                    audio_stream=audio_stream(),
+                    context=Context(user_id=self.config_entry.data["user"]),
+                    live=True,
+                    live_start_message=start_message,
+                )
+            finally:
+                self._live_session_open = False
 
             if self._pipeline_had_error:
                 self._pipeline_had_error = False
