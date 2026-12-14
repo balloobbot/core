@@ -66,7 +66,8 @@ LIVE_SINGLE_COMMAND_PROMPT = (
     'for example "Can I ask you a question?", when the user wants to talk or asks '
     "you to stay, when you and the user are in a dialog, for example a game, and "
     "when you ask the user something. "
-    "If you are not sure, do not hang up: the session ends by itself when nobody speaks."
+    "In all other cases, hang up: the user can still speak for a short time after "
+    "your answer."
 )
 
 # System message for the conversation entity when the user says nothing at the start of
