@@ -175,11 +175,11 @@ class OpenAILiveSession:
             self._async_write_chat_log(connection), "openai_live_chat_log"
         )
         notifier = self._hass.async_create_task(
-            self._async_send_notices(connection), "openai_live_notices"
+            self._async_send_system_messages(connection), "openai_live_system_messages"
         )
         tasks = (sender, receiver, writer, notifier)
         try:
-            # The notices can end before the session does
+            # The system messages can end before the session does
             await asyncio.wait(
                 (sender, receiver, writer), return_when=asyncio.FIRST_COMPLETED
             )
@@ -273,22 +273,24 @@ class OpenAILiveSession:
                 del buffer[:bytes_per_chunk]
         self._input_ended.set()
 
-    async def _async_send_notices(self, connection: AsyncRealtimeConnection) -> None:
-        """Give the notices of the session to the model."""
-        if self._session.notices is None:
+    async def _async_send_system_messages(
+        self, connection: AsyncRealtimeConnection
+    ) -> None:
+        """Give the system messages of the session to the model."""
+        if self._session.system_messages is None:
             return
-        async for notice in self._session.notices:
+        async for message in self._session.system_messages:
             # A system message is context that the user did not say
             await connection.conversation.item.create(
                 item={
                     "type": "message",
                     "role": "system",
-                    "content": [{"type": "input_text", "text": notice}],
+                    "content": [{"type": "input_text", "text": message}],
                 }
             )
             if self._response_expected or not self._written.is_set():
                 # The API refuses a second response. The response that
-                # follows the tool calls or the next turn has the notice.
+                # follows the tool calls or the next turn has the system message.
                 continue
             await self._async_create_response(connection)
 

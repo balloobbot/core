@@ -835,7 +835,7 @@ async def test_user_speaks_during_tool_call(
 
 
 @pytest.mark.usefixtures("mock_init_live_component", "mock_connect")
-async def test_notice(
+async def test_system_message(
     hass: HomeAssistant,
     chat_log: conversation.ChatLog,
     mock_connection: MockRealtimeConnection,
@@ -843,16 +843,16 @@ async def test_notice(
     audio_input: MockAudioInput,
     audio_output: Mock,
 ) -> None:
-    """Test the model gets a notice of the session and responds to it."""
-    notices: asyncio.Queue[str] = asyncio.Queue()
+    """Test the model gets a system message of the session and responds to it."""
+    messages: asyncio.Queue[str] = asyncio.Queue()
 
-    async def async_notices() -> AsyncGenerator[str]:
+    async def async_system_messages() -> AsyncGenerator[str]:
         while True:
-            yield await notices.get()
+            yield await messages.get()
 
-    live_session.notices = async_notices()
+    live_session.system_messages = async_system_messages()
     task = hass.async_create_task(conversation.async_converse_live(hass, live_session))
-    notices.put_nowait("Nobody spoke.")
+    messages.put_nowait("Nobody spoke.")
     await _async_wait_for(lambda: mock_connection.response.create.await_count == 1)
     mock_connection.receive(
         _response_created("resp_1"),
@@ -861,7 +861,7 @@ async def test_notice(
     )
     await _async_wait_for(lambda: audio_output.async_write.call_count == 1)
     # The model still speaks, so it does not get a second response
-    notices.put_nowait("Nobody spoke again.")
+    messages.put_nowait("Nobody spoke again.")
     await _async_wait_for(
         lambda: mock_connection.conversation.item.create.await_count == 2
     )
@@ -877,13 +877,13 @@ async def test_notice(
             item={
                 "type": "message",
                 "role": "system",
-                "content": [{"type": "input_text", "text": notice}],
+                "content": [{"type": "input_text", "text": message}],
             }
         )
-        for notice in ("Nobody spoke.", "Nobody spoke again.")
+        for message in ("Nobody spoke.", "Nobody spoke again.")
     ]
     mock_connection.response.create.assert_awaited_once_with(response=omit)
-    # A notice is not something the user said
+    # A system message is not something the user said
     assert _chat_log_content(chat_log) == [("assistant", "Are you still there?")]
 
 
