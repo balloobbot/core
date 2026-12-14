@@ -43,9 +43,8 @@ _OUTPUT_DRAIN_MARGIN = 2
 
 # Seconds without speech after which the entity gets a notice
 _SILENCE_NOTICE_SECONDS = 7
-# Seconds without speech after the notice, or without a notice, after which
-# the session ends
-_SILENCE_CLOSE_SECONDS = 15
+# Seconds without speech after the notice, after which the session ends
+_SILENCE_CLOSE_SECONDS = 7
 _SILENCE_NOTICE = (
     f"Nobody spoke for {_SILENCE_NOTICE_SECONDS} seconds. Ask if the user is "
     "still there, or say goodbye and end the call."
@@ -53,7 +52,6 @@ _SILENCE_NOTICE = (
 _SPEECH_THRESHOLD = 0.5
 # Seconds of speech of the user that end a silence
 _SPEECH_SECONDS = 0.5
-_CHUNK_SECONDS = MS_PER_CHUNK / 1000
 
 
 class _PacedAudioOutput:
@@ -186,8 +184,9 @@ class _LiveSessionProcessor:
         self._hung_up = asyncio.Event()
         self._user_closed = False
         self._notices: asyncio.Queue[str | None] = asyncio.Queue()
-        self._silence_seconds = 0.0
-        self._speech_seconds = 0.0
+        # Whole milliseconds, so the sums are exact
+        self._silence_ms = 0
+        self._speech_ms = 0
         self._silence_noticed = False
         self._close_timeout: asyncio.Timeout | None = None
 
@@ -353,22 +352,28 @@ class _LiveSessionProcessor:
         if TYPE_CHECKING:
             assert self._output is not None
         if self._output.speaking:
-            self._silence_seconds = 0.0
-            self._speech_seconds = 0.0
+            self._silence_ms = 0
+            self._speech_ms = 0
             return False
         if (chunk.speech_probability or 0.0) > _SPEECH_THRESHOLD:
-            self._speech_seconds += _CHUNK_SECONDS
-            if self._speech_seconds >= _SPEECH_SECONDS:
-                self._silence_seconds = 0.0
+            self._speech_ms += MS_PER_CHUNK
+            if self._speech_ms >= _SPEECH_SECONDS * 1000:
+                self._silence_ms = 0
                 self._silence_noticed = False
             return False
-        self._silence_seconds += _CHUNK_SECONDS
-        if self._silence_noticed or not self.host.live_silence_notice:
-            return self._silence_seconds >= _SILENCE_CLOSE_SECONDS
-        if self._silence_seconds >= _SILENCE_NOTICE_SECONDS:
+        self._silence_ms += MS_PER_CHUNK
+        if self._silence_noticed:
+            return self._silence_ms >= _SILENCE_CLOSE_SECONDS * 1000
+        if not self.host.live_silence_notice:
+            # The session ends at the same time as with a notice
+            return (
+                self._silence_ms
+                >= (_SILENCE_NOTICE_SECONDS + _SILENCE_CLOSE_SECONDS) * 1000
+            )
+        if self._silence_ms >= _SILENCE_NOTICE_SECONDS * 1000:
             self._silence_noticed = True
-            self._silence_seconds = 0.0
-            self._speech_seconds = 0.0
+            self._silence_ms = 0
+            self._speech_ms = 0
             self._notices.put_nowait(_SILENCE_NOTICE)
         return False
 
