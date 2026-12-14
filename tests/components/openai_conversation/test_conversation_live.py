@@ -52,18 +52,8 @@ class MockRealtimeConnection:
         self.closed = False
         self.session = Mock(update=AsyncMock())
         self.input_audio_buffer = Mock(append=AsyncMock())
-        self.conversation = Mock(
-            item=Mock(
-                create=AsyncMock(side_effect=self._create_item), truncate=AsyncMock()
-            )
-        )
+        self.conversation = Mock(item=Mock(create=AsyncMock(), truncate=AsyncMock()))
         self.response = Mock(create=AsyncMock())
-
-    async def _create_item(self, item: dict[str, Any]) -> None:
-        """Confirm a new item of the conversation, like the API."""
-        self.receive(
-            {"type": "conversation.item.done", "event_id": "event", "item": item}
-        )
 
     async def close(self) -> None:
         """Close the connection from the side of the entity."""
@@ -212,9 +202,17 @@ def audio_input() -> MockAudioInput:
 @pytest.fixture
 def audio_output(audio_input: MockAudioInput) -> Mock:
     """Return the audio output of the caller. A hang-up ends the audio of the user."""
-    output = Mock(spec=["async_start", "async_write", "async_clear", "async_hang_up"])
+    output = Mock(
+        spec=["hung_up", "async_start", "async_write", "async_clear", "async_hang_up"]
+    )
+    output.hung_up = False
     output.async_clear.return_value = 0
-    output.async_hang_up.side_effect = audio_input.end
+
+    def hang_up() -> None:
+        output.hung_up = True
+        audio_input.end()
+
+    output.async_hang_up.side_effect = hang_up
     return output
 
 
@@ -879,6 +877,41 @@ async def test_hang_up_after_goodbye(
         ("tool_calls", [("hang_up", {})]),
         ("tool_result", "hang_up", {"success": True}),
     ]
+
+
+@pytest.mark.usefixtures("mock_init_live_component", "mock_connect")
+async def test_hang_up_before_input_ends(
+    hass: HomeAssistant,
+    mock_connection: MockRealtimeConnection,
+    live_session: conversation.LiveSession,
+    audio_input: MockAudioInput,
+    audio_output: Mock,
+) -> None:
+    """Test the model does not respond to a hang-up while the audio still runs."""
+
+    def hang_up() -> None:
+        audio_output.hung_up = True
+
+    audio_output.async_hang_up.side_effect = hang_up
+    task = hass.async_create_task(conversation.async_converse_live(hass, live_session))
+    mock_connection.receive(
+        _committed("user_1"),
+        _user_transcript("user_1", "Bye."),
+        _response_created("resp_1"),
+        _response_done("resp_1", _function_call("item_1", "call_1", "hang_up", "{}")),
+    )
+    await _async_wait_for(
+        lambda: mock_connection.conversation.item.create.await_count == 1
+    )
+    for _ in range(10):
+        await asyncio.sleep(0)
+    assert not task.done()
+    mock_connection.response.create.assert_not_called()
+
+    audio_input.end()
+    await task
+
+    mock_connection.response.create.assert_not_called()
 
 
 @pytest.mark.usefixtures("mock_init_live_component", "mock_connect")

@@ -12,7 +12,6 @@ import audioop  # pylint: disable=deprecated-module
 from openai import Omit, omit
 from openai.resources.realtime.realtime import AsyncRealtimeConnection
 from openai.types.realtime import (
-    ConversationItemDone,
     ConversationItemInputAudioTranscriptionCompletedEvent,
     ConversationItemInputAudioTranscriptionFailedEvent,
     ConversationItemParam,
@@ -135,8 +134,6 @@ class OpenAILiveSession:
         self._written_speech: list[_WrittenSpeech] = []
         # The part that the user heard of speech that the user interrupted
         self._heard: dict[tuple[str, int], float] = {}
-        # Tool calls with a result that the server did not confirm yet
-        self._sent_tool_results: set[str] = set()
         self._user_speech: dict[str, _UserSpeech] = {}
         self._assistant_transcripts: dict[tuple[str, int], str] = {}
         # Content for the chat log, in the order of the conversation
@@ -181,10 +178,11 @@ class OpenAILiveSession:
         try:
             await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             if self._input_ended.is_set() and not (receiver.done() or writer.done()):
-                # The model calls its tools after its response, so a hang up
-                # comes after the last speech. Nobody hears a response that
-                # still runs. Only a tool call or a transcript of the user can
-                # still be on its way to the chat log.
+                # After a hang up, the audio output already has the last
+                # speech: the model calls its tools after its response. Without
+                # a hang up, the user closed the session and nobody hears a
+                # response that still runs. Only a tool call or a transcript of
+                # the user can still be on its way to the chat log.
                 written = self._hass.async_create_task(self._written.wait())
                 try:
                     await asyncio.wait(
@@ -321,18 +319,6 @@ class OpenAILiveSession:
             self._response_expected = True
         elif isinstance(event, ResponseDoneEvent):
             self._async_handle_response_done(event)
-        elif isinstance(event, ConversationItemDone):
-            item = event.item
-            if (
-                item.type == "function_call_output"
-                and item.call_id in self._sent_tool_results
-            ):
-                self._sent_tool_results.remove(item.call_id)
-                # The model only uses the results in a new response. If the
-                # user spoke during the tool calls, the server already started
-                # a response.
-                if not self._sent_tool_results and not self._response_expected:
-                    await self._async_create_response(connection)
         elif isinstance(event, RealtimeErrorEvent):
             if event.error.event_id == SESSION_UPDATE_EVENT_ID:
                 # The session has no prompt and no tools
@@ -510,12 +496,7 @@ class OpenAILiveSession:
         except asyncio.CancelledError:
             self._async_add_missing_tool_results(content.tool_calls)
             raise
-        # The entity asks for the next response when the server confirms the
-        # results. A tool that hangs up ends the audio of the user a moment
-        # after it returns. The confirmation comes later than that, so the
-        # entity then knows that the session ended.
         for result in results:
-            self._sent_tool_results.add(result.tool_call_id)
             await connection.conversation.item.create(
                 item={
                     "type": "function_call_output",
@@ -525,6 +506,16 @@ class OpenAILiveSession:
                     ),
                 }
             )
+        if (
+            self._session.audio_output.hung_up
+            or self._input_ended.is_set()
+            or self._response_expected
+        ):
+            # The session ends, or the user spoke during the tool calls and
+            # the server already started the response to that
+            return
+        # The model only uses the results in a new response
+        await self._async_create_response(connection)
 
     @callback
     def _async_add_missing_tool_results(self, tool_calls: list[llm.ToolInput]) -> None:
