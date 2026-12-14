@@ -3,6 +3,7 @@
 import asyncio
 from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import AsyncExitStack, suppress
+import os
 from typing import TYPE_CHECKING, Literal, override
 
 from google.genai.errors import APIError
@@ -58,6 +59,14 @@ LIVE_SYSTEM_MESSAGE_PROMPT = "Notice, not said by the user: {message}"
 # Turn of the model after the chat log of earlier sessions. Without it, the model
 # acts again on the last request of the user, for example a request to hang up.
 LIVE_HISTORY_END = "(The session ended.)"
+
+# Seconds of soft noise that a live session sends before the audio of the user.
+# Without it, the model does not find speech that is in the audio from its start,
+# such as a command right after a wake word. Digital silence does not help.
+LIVE_LEAD_IN_SECONDS = 1
+
+# Highest level of a sample of that noise
+LIVE_LEAD_IN_LEVEL = 50
 
 # Google recommends chunks of 20 to 40 ms; the pipeline sends 10 ms
 MS_PER_AUDIO_CHUNK = 40
@@ -621,6 +630,9 @@ class _LiveSession:
         self._idle = asyncio.Event()
         self._idle.set()
         self._speaking = False
+        self._turn_has_audio = False
+        # Tool results that the model gets at the end of its turn, after a hang up
+        self._held_results: list[FunctionResponse] = []
         self._user_transcript = ""
         self._assistant_transcript = ""
 
@@ -696,7 +708,7 @@ class _LiveSession:
             * MS_PER_AUDIO_CHUNK
             // 1000
         )
-        buffer = bytearray()
+        buffer = bytearray(_lead_in_noise(pcm_format))
         try:
             async for chunk in self._session.audio_input:
                 buffer += chunk
@@ -759,6 +771,8 @@ class _LiveSession:
             if content.interrupted:
                 # The user talks over the model
                 self._session.audio_output.async_clear()
+                self._held_results = []
+                self._turn_has_audio = False
                 await self._async_end_response()
             if content.input_transcription and content.input_transcription.text:
                 self._user_transcript += content.input_transcription.text
@@ -766,6 +780,7 @@ class _LiveSession:
                 for part in content.model_turn.parts or []:
                     if part.inline_data and part.inline_data.data:
                         await self._async_start_response()
+                        self._turn_has_audio = True
                         self._session.audio_output.async_write(part.inline_data.data)
             if content.output_transcription and content.output_transcription.text:
                 await self._async_start_response()
@@ -774,6 +789,12 @@ class _LiveSession:
                 await self._async_add_transcripts()
             if content.turn_complete:
                 await self._async_end_response()
+                held, self._held_results = self._held_results, []
+                if held and not self._turn_has_audio:
+                    # The model hung up before it spoke. It speaks after the results
+                    self._idle.clear()
+                    await connection.send_tool_response(function_responses=held)
+                self._turn_has_audio = False
 
         if message.tool_call is not None:
             await self._async_start_response()
@@ -816,18 +837,21 @@ class _LiveSession:
             )
             if isinstance(content, conversation.ToolResultContent)
         ]
-        await connection.send_tool_response(
-            function_responses=[
-                FunctionResponse(
-                    id=result.tool_call_id,
-                    name=result.tool_name,
-                    response=_validate_tool_results(
-                        {"data": result.result.data, "error": result.result.error}
-                    ),
-                )
-                for result in results
-            ]
-        )
+        responses = [
+            FunctionResponse(
+                id=result.tool_call_id,
+                name=result.tool_name,
+                response=_validate_tool_results(
+                    {"data": result.result.data, "error": result.result.error}
+                ),
+            )
+            for result in results
+        ]
+        if self._session.audio_output.hung_up:
+            # The model speaks again when it gets the result of a hang up
+            self._held_results += responses
+            return
+        await connection.send_tool_response(function_responses=responses)
 
     async def _async_add_user_transcript(self) -> None:
         """Add what the user said to the chat log."""
@@ -854,6 +878,18 @@ async def _async_one_delta(
     """Yield one assistant message as chat log deltas."""
     yield {"role": "assistant"}
     yield delta
+
+
+def _lead_in_noise(pcm_format: tts.PcmFormat) -> bytes:
+    """Return soft noise of 16 bit samples in the format of the audio of the user."""
+    return b"".join(
+        (value % (2 * LIVE_LEAD_IN_LEVEL + 1) - LIVE_LEAD_IN_LEVEL).to_bytes(
+            2, "little", signed=True
+        )
+        for value in os.urandom(
+            pcm_format.sample_rate * pcm_format.channels * LIVE_LEAD_IN_SECONDS
+        )
+    )
 
 
 def _history_turns(
