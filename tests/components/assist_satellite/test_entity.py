@@ -1558,6 +1558,100 @@ async def test_start_conversation_live_session(
         )
 
     assert live_sessions == [("The laundry is done.", "The user is in the kitchen.")]
+
+
+async def test_start_conversation_live_session_busy_until_start(
+    hass: HomeAssistant, init_components: ConfigEntry, live_entity: MockAssistSatellite
+) -> None:
+    """Test that the satellite is busy until the live session starts."""
+    busy: list[bool] = []
+
+    async def async_start_live_session(start_message: str | None) -> None:
+        busy.append(live_entity._is_announcing)
+        live_entity._internal_on_pipeline_event(
+            PipelineEvent(PipelineEventType.RUN_START, {"live": True})
+        )
+        # An announcement can now end the session
+        busy.append(live_entity._is_announcing)
+        live_entity._internal_on_pipeline_event(
+            PipelineEvent(PipelineEventType.RUN_END)
+        )
+
+    await async_update_pipeline(
+        hass, async_get_pipeline(hass), conversation_engine="conversation.some_llm"
+    )
+
+    with patch.object(
+        live_entity, "async_start_live_session", new=async_start_live_session
+    ):
+        await hass.services.async_call(
+            DOMAIN,
+            "start_conversation",
+            {"entity_id": ENTITY_ID, "start_message": "The laundry is done."},
+            blocking=True,
+        )
+
+    assert busy == [True, False]
+    assert live_entity._is_announcing is False
+    assert live_entity.state == AssistSatelliteState.IDLE
+
+
+async def test_start_conversation_live_session_keeps_new_announcement(
+    hass: HomeAssistant, init_components: ConfigEntry, live_entity: MockAssistSatellite
+) -> None:
+    """Test that the end of a live session does not free a satellite that announces."""
+
+    async def async_start_live_session(start_message: str | None) -> None:
+        live_entity._internal_on_pipeline_event(
+            PipelineEvent(PipelineEventType.RUN_START, {"live": True})
+        )
+        # An announcement ended the session and still plays
+        live_entity._is_announcing = True
+
+    await async_update_pipeline(
+        hass, async_get_pipeline(hass), conversation_engine="conversation.some_llm"
+    )
+
+    with patch.object(
+        live_entity, "async_start_live_session", new=async_start_live_session
+    ):
+        await hass.services.async_call(
+            DOMAIN,
+            "start_conversation",
+            {"entity_id": ENTITY_ID, "start_message": "The laundry is done."},
+            blocking=True,
+        )
+
+    assert live_entity._is_announcing is True
+
+
+async def test_start_conversation_live_session_not_started(
+    hass: HomeAssistant, init_components: ConfigEntry, live_entity: MockAssistSatellite
+) -> None:
+    """Test that the satellite is free when the live session does not start."""
+
+    async def async_start_live_session(start_message: str | None) -> None:
+        raise TimeoutError
+
+    await async_update_pipeline(
+        hass, async_get_pipeline(hass), conversation_engine="conversation.some_llm"
+    )
+
+    with (
+        patch.object(
+            live_entity, "async_start_live_session", new=async_start_live_session
+        ),
+        pytest.raises(TimeoutError),
+    ):
+        await hass.services.async_call(
+            DOMAIN,
+            "start_conversation",
+            {"entity_id": ENTITY_ID, "start_message": "The laundry is done."},
+            blocking=True,
+        )
+
+    assert live_entity._is_announcing is False
+    assert live_entity.state == AssistSatelliteState.IDLE
     assert not live_entity.start_conversations
 
 

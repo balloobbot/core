@@ -189,6 +189,7 @@ class AssistSatelliteEntity(entity.Entity):
     _ask_question_future: asyncio.Future[str | None] | None = None
     _live_question_asked: bool = True
     _live_turn_seen: bool = False
+    _live_conversation_start: object | None = None
 
     __assist_satellite_state = AssistSatelliteState.IDLE
 
@@ -380,8 +381,12 @@ class AssistSatelliteEntity(entity.Entity):
                     )
                 )
 
+        live_start: object | None = None
         try:
             if announcement is None:
+                # The satellite is busy until the live session starts. An
+                # announcement can then end the session, as it ends a pipeline.
+                live_start = self._live_conversation_start = object()
                 await self.async_start_live_session(start_message or None)
             else:
                 await self.async_start_conversation(announcement)
@@ -391,8 +396,11 @@ class AssistSatelliteEntity(entity.Entity):
             self._extra_system_prompt = None
             raise
         finally:
-            self._is_announcing = False
-            self._set_state(AssistSatelliteState.IDLE)
+            if announcement is not None or self._live_conversation_start is live_start:
+                # The live session did not start
+                self._live_conversation_start = None
+                self._is_announcing = False
+                self._set_state(AssistSatelliteState.IDLE)
 
     async def async_start_conversation(
         self, start_announcement: AssistSatelliteAnnouncement
@@ -716,6 +724,9 @@ class AssistSatelliteEntity(entity.Entity):
             if event.data and event.data.get("live"):
                 # A live session has no stages
                 self._set_state(AssistSatelliteState.LISTENING)
+                if self._live_conversation_start is not None:
+                    self._live_conversation_start = None
+                    self._is_announcing = False
         elif event.type is PipelineEventType.WAKE_WORD_START:
             # Only return to idle if we're not currently responding.
             # The state will return to idle in tts_response_finished.
