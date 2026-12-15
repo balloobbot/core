@@ -519,6 +519,37 @@ async def test_double_press_pipeline_select(
     assert entry.disabled_by is er.RegistryEntryDisabler.INTEGRATION
 
 
+async def test_double_press_pipeline_select_added_after_firmware_update(
+    hass: HomeAssistant,
+    entity_registry: er.EntityRegistry,
+    mock_client: APIClient,
+    mock_esphome_device: MockESPHomeDeviceType,
+) -> None:
+    """Test the pipeline select appears when a device gains the double press start."""
+    flags = VoiceAssistantFeature.VOICE_ASSISTANT
+    device = await mock_esphome_device(
+        mock_client=mock_client,
+        device_info={"voice_assistant_feature_flags": flags},
+    )
+    await hass.async_block_till_done()
+    unique_id = f"{device.device_info.mac_address}-pipeline_double_press"
+    assert not entity_registry.async_get_entity_id(Platform.SELECT, DOMAIN, unique_id)
+
+    await reconnect_with_updated_entity_info(
+        hass,
+        device,
+        [],
+        device_info={
+            "voice_assistant_feature_flags": flags | VoiceAssistantFeature.DOUBLE_PRESS
+        },
+    )
+
+    assert (
+        entity_registry.async_get_entity_id(Platform.SELECT, DOMAIN, unique_id)
+        == "select.test_double_press_assistant"
+    )
+
+
 async def test_no_double_press_pipeline_select(
     hass: HomeAssistant,
     entity_registry: er.EntityRegistry,

@@ -53,19 +53,30 @@ async def async_setup_entry(
 
     entry_data = entry.runtime_data
     added = False
+    double_press_added = False
 
     @callback
     def _async_add_voice_assistant_selects() -> None:
         """Add the voice assistant selects while the device offers one."""
-        nonlocal added
+        nonlocal added, double_press_added
         if (device_info := entry_data.device_info) is None:
             return
-        if not device_info.voice_assistant_feature_flags_compat(entry_data.api_version):
-            added = False
+        feature_flags = device_info.voice_assistant_feature_flags_compat(
+            entry_data.api_version
+        )
+        if not feature_flags:
+            added = double_press_added = False
             return
         if not added:
             added = True
             async_add_entities(_voice_assistant_selects(hass, entry_data))
+        # A firmware update can add the double press start to a device
+        if (
+            not double_press_added
+            and feature_flags & VoiceAssistantFeature.DOUBLE_PRESS
+        ):
+            double_press_added = True
+            async_add_entities([EsphomeDoublePressPipelineSelect(hass, entry_data)])
 
     _async_add_voice_assistant_selects()
     entry.async_on_unload(
@@ -77,21 +88,11 @@ def _voice_assistant_selects(
     hass: HomeAssistant, entry_data: RuntimeEntryData
 ) -> list[SelectEntity]:
     """Build the selects that exist only while the device offers a voice assistant."""
-    assert entry_data.device_info is not None
-    feature_flags = entry_data.device_info.voice_assistant_feature_flags_compat(
-        entry_data.api_version
-    )
-    double_press_selects = (
-        [EsphomeDoublePressPipelineSelect(hass, entry_data)]
-        if feature_flags & VoiceAssistantFeature.DOUBLE_PRESS
-        else []
-    )
     return [
         *(
             EsphomeAssistPipelineSelect(hass, entry_data, index=index)
             for index in range(VOICE_ASSISTANT_SELECT_COUNT)
         ),
-        *double_press_selects,
         EsphomeVadSensitivitySelect(hass, entry_data),
         *(
             EsphomeAssistSatelliteWakeWordSelect(entry_data, index=index)
