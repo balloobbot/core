@@ -4084,6 +4084,103 @@ async def test_start_live_session(
     assert satellite.state == AssistSatelliteState.IDLE
 
 
+async def test_announce_ends_started_live_session(
+    hass: HomeAssistant,
+    mock_client: APIClient,
+    mock_esphome_device: MockESPHomeDeviceType,
+) -> None:
+    """Test an announcement ends a live session that start_conversation started."""
+    mock_device = await mock_esphome_device(
+        mock_client=mock_client,
+        entity_info=[_LIVE_SESSION_MEDIA_PLAYER],
+        device_info={"voice_assistant_feature_flags": _LIVE_SESSION_FLAGS},
+    )
+    await hass.async_block_till_done()
+
+    satellite = get_satellite_entity(hass, mock_device.device_info.mac_address)
+    assert satellite is not None
+
+    pipeline_kwargs: list[dict[str, Any]] = []
+    announcements: list[str] = []
+
+    async def async_pipeline_from_audio_stream(*args: Any, **kwargs: Any) -> None:
+        pipeline_kwargs.append(kwargs)
+        event_callback = kwargs["event_callback"]
+        event_callback(PipelineEvent(PipelineEventType.RUN_START, {"live": True}))
+        # The session runs until its audio ends
+        async for _chunk in kwargs["stt_stream"]:
+            pass
+        event_callback(PipelineEvent(PipelineEventType.RUN_END))
+
+    async def send_voice_assistant_announcement_await_response(
+        media_id: str, timeout: float, text: str = "", **kwargs: Any
+    ) -> VoiceAssistantAnnounceFinished:
+        announcements.append(media_id)
+        if not media_id:
+            # The device starts a run without a wake word
+            hass.async_create_task(
+                satellite.handle_pipeline_start(
+                    conversation_id="",
+                    flags=0,
+                    audio_settings=VoiceAssistantAudioSettings(),
+                    wake_word_phrase=None,
+                )
+            )
+        return VoiceAssistantAnnounceFinished(success=True)
+
+    with (
+        patch(
+            "homeassistant.components.assist_satellite.entity.async_pipeline_from_audio_stream",
+            new=async_pipeline_from_audio_stream,
+        ),
+        patch(
+            "homeassistant.components.assist_satellite.entity.async_pipeline_supports_live",
+            return_value=True,
+        ),
+        patch(
+            "homeassistant.components.assist_satellite.entity.async_get_pipeline",
+            return_value=Mock(conversation_engine="conversation.live"),
+        ),
+        patch(
+            "homeassistant.components.esphome.assist_satellite.async_create_proxy_url",
+            return_value="https://www.home-assistant.io/proxied.flac",
+        ),
+        patch.object(
+            mock_client,
+            "send_voice_assistant_announcement_await_response",
+            new=send_voice_assistant_announcement_await_response,
+        ),
+    ):
+        service_call = hass.async_create_task(
+            hass.services.async_call(
+                assist_satellite.DOMAIN,
+                "start_conversation",
+                {ATTR_ENTITY_ID: satellite.entity_id, "start_message": "Hello"},
+                blocking=True,
+            )
+        )
+        async with asyncio.timeout(1):
+            while not pipeline_kwargs:
+                await asyncio.sleep(0)
+        assert not service_call.done()
+
+        async with asyncio.timeout(1):
+            await hass.services.async_call(
+                assist_satellite.DOMAIN,
+                "announce",
+                {
+                    ATTR_ENTITY_ID: satellite.entity_id,
+                    "media_id": "https://www.home-assistant.io/resolved.mp3",
+                    "preannounce": False,
+                },
+                blocking=True,
+            )
+            await service_call
+
+    assert announcements == ["", "https://www.home-assistant.io/proxied.flac"]
+    assert satellite.state == AssistSatelliteState.IDLE
+
+
 @pytest.mark.parametrize("success", [True, False])
 async def test_start_live_session_not_started(
     hass: HomeAssistant,
