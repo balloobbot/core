@@ -31,6 +31,7 @@ from .default_pipeline import _DefaultPipelineProcessor
 from .error import (
     DuplicateWakeUpDetectedError,
     InvalidPipelineStagesError,
+    LiveSessionRequiredError,
     PipelineError,
     SpeechToTextError,
 )
@@ -46,6 +47,7 @@ from .models import (
     PipelineStage,
     WakeWordSettings,
 )
+from .pipeline import async_pipeline_supports_live
 from .runtime import KEY_ASSIST_PIPELINE, PipelineRunDebug
 
 _LOGGER = logging.getLogger(__name__)
@@ -95,9 +97,9 @@ class PipelineRun:
     live: bool = False
     """The run is one live session, without stages."""
     live_start_message: str | None = None
-    """Message that the conversation entity says first in the live session."""
+    """Message that the live conversation entity says first in the live session."""
     live_listening_message: str | None = None
-    """System message for the conversation entity when the live session starts in silence."""
+    """System message for the entity when the live session starts in silence."""
 
     id: str = field(default_factory=ulid_util.ulid_now)
     debug_recording_thread: Thread | None = None
@@ -219,7 +221,7 @@ class PipelineRun:
         """Validate input and prepare the pipeline processor."""
         self._set_request_identity(pipeline_input)
         try:
-            await self._processor.async_validate(pipeline_input)
+            await self._async_validate(pipeline_input)
         except BaseException:
             self._cleanup_failed_processor()
             self._unregister()
@@ -235,7 +237,7 @@ class PipelineRun:
         try:
             if validate:
                 try:
-                    await self._processor.async_validate(pipeline_input)
+                    await self._async_validate(pipeline_input)
                 except PipelineError as err:
                     validation_error = err
 
@@ -258,6 +260,13 @@ class PipelineRun:
             raise
         finally:
             await self.end()
+
+    async def _async_validate(self, pipeline_input: PipelineInput) -> None:
+        """Validate the run and its input, and prepare the pipeline processor."""
+        # A live conversation entity takes no text and no voice commands
+        if not self.live and async_pipeline_supports_live(self.hass, self.pipeline.id):
+            raise LiveSessionRequiredError
+        await self._processor.async_validate(pipeline_input)
 
     async def _async_process(
         self,

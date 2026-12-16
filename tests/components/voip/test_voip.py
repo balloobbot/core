@@ -32,6 +32,11 @@ from homeassistant.core import Context, HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 
+from tests.components.live_conversation.common import (
+    LIVE_AGENT_ID,
+    MockLiveConversationEntity,
+    async_setup_live_agent,
+)
 from tests.components.tts.common import MockResultStream
 
 _ONE_SECOND = 16000 * 2  # 16Khz 16-bit
@@ -223,43 +228,19 @@ async def test_conversation_entity_handles_audio(
     assert isinstance(protocol, PreRecordMessageProtocol) is not accepted
 
 
-async def test_live_only_conversation_entity(
+async def test_live_conversation_entity(
     hass: HomeAssistant,
     voip_devices: VoIPDevices,
     voip_device: VoIPDevice,
     call_info: CallInfo,
     satellite: VoipAssistSatellite,
 ) -> None:
-    """Test a call with a conversation entity that only supports live sessions."""
-    pipeline = assist_pipeline.Pipeline(
-        conversation_engine="conversation.live_agent",
-        conversation_language="en",
-        language="en",
-        name="test",
-        stt_engine=None,
-        stt_language=None,
-        tts_engine=None,
-        tts_language=None,
-        tts_voice=None,
-        wake_word_entity=None,
-        wake_word_id=None,
-        id="conversation.live_agent",
-    )
+    """Test a call with the pipeline of a live conversation entity."""
+    await async_setup_live_agent(hass, MockLiveConversationEntity())
 
-    with (
-        patch(
-            "homeassistant.components.voip.voip.async_get_pipeline",
-            return_value=pipeline,
-        ),
-        patch(
-            "homeassistant.components.assist_pipeline.pipeline.conversation.async_get_agent_info",
-            return_value=conversation.AgentInfo(
-                id="conversation.live_agent",
-                name="Live Agent",
-                supports_streaming=True,
-                supports_live=True,
-            ),
-        ),
+    with patch(
+        "homeassistant.components.voip.voip.pipeline_select.get_chosen_pipeline",
+        return_value=LIVE_AGENT_ID,
     ):
         protocol = make_protocol(hass, voip_devices, call_info)
 
@@ -1445,7 +1426,7 @@ async def test_start_live_session(
 
     async def async_pipeline_from_audio_stream(*args: Any, **kwargs: Any) -> None:
         runs.append(kwargs)
-        # The conversation entity hangs up
+        # The live conversation entity hangs up
         kwargs["event_callback"](
             assist_pipeline.PipelineEvent(
                 type=assist_pipeline.PipelineEventType.RUN_END,
@@ -1474,7 +1455,7 @@ async def test_start_live_session(
 
         satellite.on_chunk(bytes(_ONE_SECOND))
         async with asyncio.timeout(2):
-            # The call ends when the conversation entity hangs up
+            # The call ends when the live conversation entity hangs up
             await call_task
 
     assert len(runs) == 1
@@ -1488,7 +1469,7 @@ async def test_live_session_incoming_call(
     satellite: VoipAssistSatellite,
     reason: str,
 ) -> None:
-    """Test that the conversation entity greets the caller in a live session."""
+    """Test that the live conversation entity greets the caller in a live session."""
     runs: list[dict[str, Any]] = []
     run_done = asyncio.Event()
 

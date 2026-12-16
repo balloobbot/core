@@ -135,8 +135,8 @@ async def async_pipeline_from_audio_stream(
 ) -> None:
     """Create an audio pipeline from an audio stream.
 
-    A live run is one session with the conversation entity of the pipeline: the
-    audio of the user and of the entity stay open until the session ends. With
+    A live run is one session with the live conversation entity of the pipeline:
+    the audio of the user and of the entity stay open until the session ends. With
     live_start_message, the entity says that message first. The run ends when
     nobody speaks for a time. The entity gets a system message first, so it can
     ask if the user is still there. With live_listening_message, the entity

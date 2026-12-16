@@ -60,7 +60,7 @@ _ANNOUNCEMENT_AFTER_DELAY: Final = 1.0
 _ANNOUNCEMENT_RING_TIMEOUT: Final = 30
 # Seconds to wait for the last speech of a live session to play
 _LIVE_PLAYBACK_TIMEOUT: Final = 30
-# What the conversation entity says first to a caller in a live session
+# What the live conversation entity says first to a caller in a live session
 _LIVE_GREETING: Final = "Hello, how can I help?"
 
 
@@ -484,8 +484,8 @@ class VoipAssistSatellite(VoIPEntity, AssistSatelliteEntity, RtpDatagramProtocol
     async def _run_live_session(self) -> None:
         """Hold the call as one live session.
 
-        The conversation entity hears the caller all the time, also while it
-        speaks.
+        The live conversation entity hears the caller all the time, also while
+        it speaks.
         """
         _LOGGER.debug("Starting live session")
         self._live_end_reason = None
@@ -499,7 +499,7 @@ class VoipAssistSatellite(VoIPEntity, AssistSatelliteEntity, RtpDatagramProtocol
         try:
             self._live_session_open = True
             try:
-                # The conversation entity speaks first, in place of the
+                # The live conversation entity speaks first, in place of the
                 # listening tone
                 await self.async_accept_pipeline_from_satellite(
                     audio_stream=audio_stream(),

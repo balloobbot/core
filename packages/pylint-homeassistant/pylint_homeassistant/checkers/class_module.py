@@ -63,6 +63,7 @@ _MODULES: dict[str, set[str]] = {
     },
     Platform.LAWN_MOWER: {"LawnMowerEntity", "LawnMowerEntityDescription"},
     Platform.LIGHT: {"LightEntity", "LightEntityDescription"},
+    Platform.LIVE_CONVERSATION: {"LiveConversationEntity"},
     Platform.LOCK: {"LockEntity", "LockEntityDescription"},
     Platform.MEDIA_PLAYER: {"MediaPlayerEntity", "MediaPlayerEntityDescription"},
     Platform.NOTIFY: {"NotifyEntity", "NotifyEntityDescription"},
