@@ -365,8 +365,9 @@ async def websocket_run_live_session(
         run.async_run(audio_stream(), conversation_id=msg.get("conversation_id"))
     )
 
-    # End the session if the user unsubscribes
-    connection.subscriptions[msg["id"]] = run_task.cancel
+    # Close the session if the user unsubscribes or the connection closes. The
+    # end of the audio closes it without an error in the chat log.
+    connection.subscriptions[msg["id"]] = lambda: audio_queue.put_nowait(b"")
 
     try:
         async with asyncio.timeout(timeout):
