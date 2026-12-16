@@ -51,6 +51,13 @@ LIVE_START_MESSAGE_PROMPT = (
 # Input that gives the model a system message of the session
 LIVE_SYSTEM_MESSAGE_PROMPT = "Notice, not said by the user: {message}"
 
+# Input that makes the model say a message again. The model sometimes gives a
+# message as text only, mostly after text input. The user then hears nothing.
+LIVE_REPEAT_PROMPT = "The user did not hear your last message. Say it again."
+
+# Times in a row that a live session asks the model to say a message again
+LIVE_MAX_REPEATS = 2
+
 # Start of the chat log of earlier sessions in the system prompt. The model
 # sometimes answers its first input without audio when it gets them as turns.
 LIVE_HISTORY_PROMPT = "This is the conversation with the user in earlier sessions:"
@@ -186,6 +193,7 @@ class _LiveSession:
         self._idle.set()
         self._speaking = False
         self._turn_has_audio = False
+        self._repeats = 0
         # Tool results that the model gets at the end of its turn, after a hang up
         self._held_results: list[FunctionResponse] = []
         self._user_transcript = ""
@@ -320,6 +328,7 @@ class _LiveSession:
         if (content := message.server_content) is not None:
             if content.interrupted:
                 # The user talks over the model
+                LOGGER.debug("The user interrupted the model")
                 self._session.audio_output.async_clear()
                 self._held_results = []
                 self._turn_has_audio = False
@@ -335,15 +344,18 @@ class _LiveSession:
             if content.output_transcription and content.output_transcription.text:
                 await self._async_start_response()
                 self._assistant_transcript += content.output_transcription.text
-            if content.generation_complete:
+            if content.generation_complete and self._turn_has_audio:
                 await self._async_add_transcripts()
             if content.turn_complete:
+                repeated = await self._async_repeat_unheard(connection)
                 await self._async_end_response()
                 held, self._held_results = self._held_results, []
                 if held and not self._turn_has_audio:
                     # The model hung up before it spoke. It speaks after the results
                     self._idle.clear()
                     await connection.send_tool_response(function_responses=held)
+                if repeated:
+                    self._idle.clear()
                 self._turn_has_audio = False
 
         if message.tool_call is not None:
@@ -364,6 +376,31 @@ class _LiveSession:
         await self._async_add_transcripts()
         self._speaking = False
         self._idle.set()
+
+    async def _async_repeat_unheard(self, connection: AsyncSession) -> bool:
+        """Ask the model to say again a message that it gave without audio."""
+        if self._turn_has_audio:
+            self._repeats = 0
+            return False
+        if (
+            not self._assistant_transcript
+            or self._held_results
+            or self._repeats >= LIVE_MAX_REPEATS
+        ):
+            return False
+        LOGGER.debug(
+            "The model gave a message without audio, asking again: %s",
+            self._assistant_transcript,
+        )
+        self._repeats += 1
+        # The chat log gets the message when the user hears it. This transcript
+        # can be a part of the message.
+        self._assistant_transcript = ""
+        await connection.send_client_content(
+            turns=Content(role="user", parts=[Part(text=LIVE_REPEAT_PROMPT)]),
+            turn_complete=True,
+        )
+        return True
 
     async def _async_call_tools(
         self, connection: AsyncSession, message: LiveServerMessage
