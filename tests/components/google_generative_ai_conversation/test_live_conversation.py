@@ -189,12 +189,13 @@ async def test_live_session_send_error(
         await live_conversation.async_converse(hass, session)
 
 
-@pytest.mark.usefixtures("mock_init_live_component", "mock_live_connect")
+@pytest.mark.usefixtures("mock_init_live_component")
 async def test_live_session_earlier_chat_log(
     hass: HomeAssistant,
+    mock_live_connect: MagicMock,  # noqa: F811
     mock_live_session: MockLiveSession,  # noqa: F811
 ) -> None:
-    """Test that a live session marks the chat log of earlier sessions as ended."""
+    """Test that the system prompt has the chat log of earlier sessions."""
     input_ended = asyncio.Event()
 
     async def audio() -> AsyncGenerator[bytes]:
@@ -225,20 +226,19 @@ async def test_live_session_earlier_chat_log(
         chat_log.async_add_user_content(UserContent(content="Yeah, hang up."))
         session.conversation_id = session_of_chat.conversation_id
         task = hass.async_create_task(live_conversation.async_converse(hass, session))
-        while not mock_live_session.send_client_content.called:
+        while not mock_live_session.send_realtime_input.called:
             await asyncio.sleep(0)
         input_ended.set()
         async with asyncio.timeout(1):
             await task
 
-    mock_live_session.send_client_content.assert_awaited_once_with(
-        turns=[
-            Content(role="model", parts=[Part(text="Hm?")]),
-            Content(role="user", parts=[Part(text="Yeah, hang up.")]),
-            Content(role="model", parts=[Part(text="(The session ended.)")]),
-        ],
-        turn_complete=False,
+    config = mock_live_connect.call_args.kwargs["config"]
+    assert config.system_instruction.endswith(
+        "\nThis is the conversation with the user in earlier sessions:\n"
+        "Assistant: Hm?\n"
+        "User: Yeah, hang up."
     )
+    mock_live_session.send_client_content.assert_not_called()
 
 
 @pytest.mark.usefixtures("mock_init_live_component", "mock_live_connect")
