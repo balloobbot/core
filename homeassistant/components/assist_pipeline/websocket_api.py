@@ -26,6 +26,7 @@ from .const import (
     SAMPLE_WIDTH,
 )
 from .error import PipelineError, PipelineNotFound
+from .live_session import LiveRun, async_is_live_conversation_entity
 from .models import (
     AudioSettings,
     PipelineEvent,
@@ -44,7 +45,7 @@ CAPTURE_WIDTH: Final = 2
 CAPTURE_CHANNELS: Final = 1
 MAX_CAPTURE_TIMEOUT: Final = 60.0
 
-# Seconds that audio of a client is still accepted after a live run ended
+# Seconds that audio of a client is still accepted after a live session ended
 LIVE_HANDLER_GRACE_SECONDS: Final = 1
 
 
@@ -52,6 +53,7 @@ LIVE_HANDLER_GRACE_SECONDS: Final = 1
 def async_register_websocket_api(hass: HomeAssistant) -> None:
     """Register the websocket API."""
     websocket_api.async_register_command(hass, websocket_run)
+    websocket_api.async_register_command(hass, websocket_run_live_session)
     websocket_api.async_register_command(hass, websocket_list_languages)
     websocket_api.async_register_command(hass, websocket_list_runs)
     websocket_api.async_register_command(hass, websocket_list_devices)
@@ -73,8 +75,6 @@ def async_register_websocket_api(hass: HomeAssistant) -> None:
                 probatio.Optional("conversation_id"): probatio.Any(str, None),
                 probatio.Optional("device_id"): probatio.Any(str, None),
                 probatio.Optional("timeout"): probatio.Any(int, float),
-                probatio.Optional("live"): bool,
-                probatio.Optional("live_start_message"): str,
             },
         ),
         probatio.TaggedUnion(
@@ -137,9 +137,7 @@ async def websocket_run(
         )
         return
 
-    live = msg.get("live", False)
-    # A live session has no fixed length
-    timeout = msg.get("timeout", None if live else DEFAULT_PIPELINE_TIMEOUT)
+    timeout = msg.get("timeout", DEFAULT_PIPELINE_TIMEOUT)
     start_stage = PipelineStage(msg["start_stage"])
     end_stage = PipelineStage(msg["end_stage"])
     handler_id: int | None = None
@@ -243,8 +241,6 @@ async def websocket_run(
             },
             wake_word_settings=wake_word_settings,
             audio_settings=audio_settings or AudioSettings(),
-            live=live,
-            live_start_message=msg.get("live_start_message"),
         )
     except PipelineError as error:
         send_validation_error(error)
@@ -284,12 +280,107 @@ async def websocket_run(
             )
         finally:
             if unregister_handler is not None:
-                if live:
-                    # The client still sends audio when the entity hangs up
-                    hass.loop.call_later(LIVE_HANDLER_GRACE_SECONDS, unregister_handler)
-                else:
-                    # Unregister binary handler
-                    unregister_handler()
+                # Unregister binary handler
+                unregister_handler()
+
+
+@websocket_api.websocket_command(
+    {
+        probatio.Required("type"): "assist_pipeline/live_session/run",
+        probatio.Required("entity_id"): str,
+        probatio.Required("input"): {probatio.Required("sample_rate"): int},
+        probatio.Optional("start_message"): str,
+        probatio.Optional("conversation_id"): probatio.Any(str, None),
+        probatio.Optional("device_id"): probatio.Any(str, None),
+        probatio.Optional("timeout"): probatio.Any(int, float),
+    }
+)
+@websocket_api.async_response
+async def websocket_run_live_session(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Hold a live session with a live conversation entity.
+
+    The client sends its audio as binary websocket messages.
+    """
+    entity_id = msg["entity_id"]
+    if not async_is_live_conversation_entity(hass, entity_id):
+        connection.send_error(
+            msg["id"],
+            "live-conversation-entity-not-found",
+            f"Live conversation entity not found: {entity_id}",
+        )
+        return
+
+    # A live session has no fixed length
+    timeout = msg.get("timeout")
+    audio_queue: asyncio.Queue[bytes] = asyncio.Queue()
+    incoming_sample_rate = msg["input"]["sample_rate"]
+
+    async def audio_stream() -> AsyncGenerator[bytes]:
+        state = None
+
+        # Yield until we receive an empty chunk
+        while chunk := await audio_queue.get():
+            if incoming_sample_rate != SAMPLE_RATE:
+                chunk, state = audioop.ratecv(
+                    chunk,
+                    SAMPLE_WIDTH,
+                    SAMPLE_CHANNELS,
+                    incoming_sample_rate,
+                    SAMPLE_RATE,
+                    state,
+                )
+            yield chunk
+
+    def handle_binary(
+        _hass: HomeAssistant,
+        _connection: websocket_api.ActiveConnection,
+        data: bytes,
+    ) -> None:
+        audio_queue.put_nowait(data)
+
+    handler_id, unregister_handler = connection.async_register_binary_handler(
+        handle_binary
+    )
+    run = LiveRun(
+        hass,
+        context=connection.context(msg),
+        entity_id=entity_id,
+        event_callback=lambda event: connection.send_event(msg["id"], event),
+        start_message=msg.get("start_message"),
+        runner_data={
+            "stt_binary_handler_id": handler_id,
+            "timeout": timeout,
+        },
+        device_id=msg.get("device_id"),
+    )
+
+    # Confirm subscription
+    connection.send_result(msg["id"])
+
+    run_task = hass.async_create_task(
+        run.async_run(audio_stream(), conversation_id=msg.get("conversation_id"))
+    )
+
+    # End the session if the user unsubscribes
+    connection.subscriptions[msg["id"]] = run_task.cancel
+
+    try:
+        async with asyncio.timeout(timeout):
+            await run_task
+    except TimeoutError:
+        run.process_event(
+            PipelineEvent(
+                PipelineEventType.ERROR,
+                {"code": "timeout", "message": "Timeout running live session"},
+            )
+        )
+    finally:
+        # The client still sends audio when the entity hangs up
+        hass.loop.call_later(LIVE_HANDLER_GRACE_SECONDS, unregister_handler)
 
 
 @callback

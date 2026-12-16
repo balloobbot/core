@@ -1,4 +1,4 @@
-"""Test live sessions in Assist pipelines."""
+"""Test live sessions in the Assist pipeline integration."""
 
 import asyncio
 from collections.abc import AsyncGenerator
@@ -12,15 +12,10 @@ from homeassistant.components import (
     assist_pipeline,
     conversation,
     live_conversation,
-    stt,
     tts,
 )
 from homeassistant.components.assist_pipeline import PipelineEventType
 from homeassistant.components.assist_pipeline.live_session import _LISTENING_MESSAGE
-from homeassistant.components.assist_pipeline.pipeline import (
-    async_get_conversation_entity_pipelines,
-    async_get_live_conversation_entity_pipelines,
-)
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import Context, HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
@@ -36,16 +31,13 @@ from tests.components.live_conversation.common import (
 OUTPUT_FORMAT = tts.PcmFormat(sample_rate=16000, sample_width=2, channels=1)
 
 
-def _stt_metadata() -> stt.SpeechMetadata:
-    """Return the metadata of spoken audio from a satellite."""
-    return stt.SpeechMetadata(
-        language="",
-        format=stt.AudioFormats.WAV,
-        codec=stt.AudioCodecs.PCM,
-        bit_rate=stt.AudioBitRates.BITRATE_16,
-        sample_rate=stt.AudioSampleRates.SAMPLERATE_16000,
-        channel=stt.AudioChannels.CHANNEL_MONO,
-    )
+# 16 kHz, 16-bit mono WAV
+OUTPUT_OPTIONS = {
+    tts.TextToSpeechCommonOption.PREFERRED_FORMAT: "wav",
+    tts.TextToSpeechCommonOption.PREFERRED_SAMPLE_RATE: 16000,
+    tts.TextToSpeechCommonOption.PREFERRED_SAMPLE_CHANNELS: 1,
+    tts.TextToSpeechCommonOption.PREFERRED_SAMPLE_BYTES: 2,
+}
 
 
 @pytest.fixture
@@ -60,7 +52,7 @@ async def _async_run_live(
     hass: HomeAssistant,
     audio: AsyncGenerator[bytes],
     events: list[assist_pipeline.PipelineEvent],
-    live_start_message: str | None = None,
+    entity_id: str = LIVE_AGENT_ID,
     **kwargs: Any,
 ) -> bytes:
     """Hold a live session and return the audio that a satellite hears."""
@@ -81,16 +73,13 @@ async def _async_run_live(
             assert event.data["live"] is True
             listener = hass.async_create_task(listen(event.data["tts_output"]["token"]))
 
-    await assist_pipeline.async_pipeline_from_audio_stream(
+    await assist_pipeline.async_live_session_from_audio_stream(
         hass,
         context=Context(),
         event_callback=on_event,
-        stt_metadata=_stt_metadata(),
-        stt_stream=audio,
-        pipeline_id=LIVE_AGENT_ID,
-        tts_audio_output="wav",
-        live=True,
-        live_start_message=live_start_message,
+        audio_stream=audio,
+        entity_id=entity_id,
+        audio_output_options=OUTPUT_OPTIONS,
         **kwargs,
     )
     if listener is not None:
@@ -388,9 +377,7 @@ async def test_live_session_silence(
     ):
         mock_micro_vad.return_value.Process10ms.side_effect = score
         async with asyncio.timeout(5):
-            await _async_run_live(
-                hass, audio(), events, live_single_command=single_command
-            )
+            await _async_run_live(hass, audio(), events, single_command=single_command)
 
     assert messages == expected_messages
     assert chunks == expected_chunks
@@ -459,7 +446,7 @@ async def test_live_session_listening_answer_not_kept(
                     hass,
                     audio(),
                     [],
-                    live_single_command=True,
+                    single_command=True,
                     conversation_id="test-conversation",
                 )
             # The second session has no speech of the user
@@ -529,7 +516,7 @@ async def test_live_session_follow_up_after_hang_up(
     ):
         mock_micro_vad.return_value.Process10ms.side_effect = score
         async with asyncio.timeout(5):
-            await _async_run_live(hass, audio(), events, live_single_command=True)
+            await _async_run_live(hass, audio(), events, single_command=True)
 
     assert chunks == expected_chunks
     assert hung_up is expected_hung_up
@@ -601,7 +588,7 @@ async def test_live_session_extra_system_prompt(
             audio(),
             [],
             conversation_id="mock-conversation-id",
-            conversation_extra_system_prompt=extra_system_prompt,
+            extra_system_prompt=extra_system_prompt,
         )
 
     assert "Hang up after one command." in prompts[0]
@@ -637,26 +624,16 @@ async def test_live_session_error(
     assert events[-1].data == {"reason": "error"}
 
 
-@pytest.mark.parametrize("pipeline_id", [AUDIO_AGENT_ID, None])
-@pytest.mark.usefixtures("init_audio_agent")
-async def test_live_session_not_supported(
-    hass: HomeAssistant, pipeline_id: str | None
-) -> None:
-    """Test a live run with a pipeline that is not of a live conversation entity."""
+@pytest.mark.usefixtures("init_components")
+async def test_live_session_entity_not_found(hass: HomeAssistant) -> None:
+    """Test a live session with a live conversation entity that does not exist."""
 
     async def audio() -> AsyncGenerator[bytes]:
         yield make_10ms_chunk(b"part1")
 
     events: list[assist_pipeline.PipelineEvent] = []
-    await assist_pipeline.async_pipeline_from_audio_stream(
-        hass,
-        context=Context(),
-        event_callback=events.append,
-        stt_metadata=_stt_metadata(),
-        stt_stream=audio(),
-        pipeline_id=pipeline_id,
-        tts_audio_output="wav",
-        live=True,
+    await _async_run_live(
+        hass, audio(), events, entity_id="live_conversation.not_there"
     )
 
     assert [event.type for event in events] == [
@@ -664,10 +641,9 @@ async def test_live_session_not_supported(
         PipelineEventType.ERROR,
         PipelineEventType.RUN_END,
     ]
-    assert events[1].data == {
-        "code": "validation-error",
-        "message": "the pipeline does not support live sessions",
-    }
+    assert events[1].data is not None
+    assert events[1].data["code"] == "intent-failed"
+    assert events[-1].data == {"reason": "error"}
 
 
 async def test_live_session_start_message(
@@ -687,62 +663,48 @@ async def test_live_session_start_message(
             pass
 
     live_agent.live_session_handler = handler
-    await _async_run_live(hass, audio(), [], live_start_message="Is the door open?")
+    await _async_run_live(hass, audio(), [], start_message="Is the door open?")
 
     assert start_messages == ["Is the door open?"]
 
 
-@pytest.mark.parametrize(
-    ("start_stage", "end_stage"),
-    [
-        (assist_pipeline.PipelineStage.STT, assist_pipeline.PipelineStage.TTS),
-        # The run for the answer to a question of a satellite
-        (assist_pipeline.PipelineStage.STT, assist_pipeline.PipelineStage.STT),
-        (assist_pipeline.PipelineStage.WAKE_WORD, assist_pipeline.PipelineStage.TTS),
-    ],
-)
-@pytest.mark.usefixtures("live_agent")
-async def test_voice_run_live_session_required(
-    hass: HomeAssistant,
-    start_stage: assist_pipeline.PipelineStage,
-    end_stage: assist_pipeline.PipelineStage,
-) -> None:
-    """Test a voice run that is not live with a live conversation entity."""
+@pytest.mark.usefixtures("init_audio_agent", "live_agent")
+async def test_is_live_conversation_entity(hass: HomeAssistant) -> None:
+    """Test which IDs of an assistant are a live conversation entity."""
+    assert assist_pipeline.async_is_live_conversation_entity(hass, LIVE_AGENT_ID)
 
-    async def audio() -> AsyncGenerator[bytes]:
-        yield make_10ms_chunk(b"part1")
-
-    events: list[assist_pipeline.PipelineEvent] = []
-    await assist_pipeline.async_pipeline_from_audio_stream(
-        hass,
-        context=Context(),
-        event_callback=events.append,
-        stt_metadata=_stt_metadata(),
-        stt_stream=audio(),
-        pipeline_id=LIVE_AGENT_ID,
-        tts_audio_output="wav",
-        start_stage=start_stage,
-        end_stage=end_stage,
+    # A conversation entity that hears and speaks itself is a pipeline
+    assert not assist_pipeline.async_is_live_conversation_entity(hass, AUDIO_AGENT_ID)
+    assert not assist_pipeline.async_is_live_conversation_entity(
+        hass, assist_pipeline.async_get_pipeline(hass).id
+    )
+    # The preferred pipeline
+    assert not assist_pipeline.async_is_live_conversation_entity(hass, None)
+    assert not assist_pipeline.async_is_live_conversation_entity(
+        hass, "live_conversation.not_there"
     )
 
-    # No stage started
-    assert [event.type for event in events] == [
-        PipelineEventType.RUN_START,
-        PipelineEventType.ERROR,
-        PipelineEventType.RUN_END,
-    ]
-    assert events[1].data == {
-        "code": "live-session-required",
-        "message": "the pipeline only supports live sessions",
-    }
 
-
-@pytest.mark.usefixtures("live_agent")
-async def test_text_run_live_session_required(
+@pytest.mark.usefixtures("init_audio_agent", "live_agent")
+async def test_live_conversation_entity_has_no_pipeline(
     hass: HomeAssistant, hass_ws_client: WebSocketGenerator
 ) -> None:
-    """Test a text run with a live conversation entity."""
+    """Test that a live conversation entity is not a pipeline."""
+    with pytest.raises(assist_pipeline.PipelineNotFound):
+        assist_pipeline.async_get_pipeline(hass, LIVE_AGENT_ID)
+
     client = await hass_ws_client(hass)
+    await client.send_json_auto_id(
+        {"type": "assist_pipeline/pipeline/get", "pipeline_id": LIVE_AGENT_ID}
+    )
+    msg = await client.receive_json()
+    assert not msg["success"]
+
+    await client.send_json_auto_id({"type": "assist_pipeline/pipeline/list"})
+    msg = await client.receive_json()
+    assert [pipeline["id"] for pipeline in msg["result"]["pipelines"][1:]] == [
+        AUDIO_AGENT_ID
+    ]
 
     await client.send_json_auto_id(
         {
@@ -754,81 +716,8 @@ async def test_text_run_live_session_required(
         }
     )
     msg = await client.receive_json()
-
     assert not msg["success"]
-    assert msg["error"] == {
-        "code": "live-session-required",
-        "message": "the pipeline only supports live sessions",
-    }
-
-
-@pytest.mark.usefixtures("init_audio_agent", "live_agent")
-async def test_pipeline_supports_live(hass: HomeAssistant) -> None:
-    """Test that only the pipeline of a live conversation entity supports live."""
-    stored_pipeline = assist_pipeline.async_get_pipeline(hass)
-
-    assert assist_pipeline.async_pipeline_supports_live(hass, LIVE_AGENT_ID)
-
-    # A conversation entity that hears and speaks itself takes voice commands
-    assert not assist_pipeline.async_pipeline_supports_live(hass, AUDIO_AGENT_ID)
-    # A stored pipeline does not, also when it names the same entity
-    await assist_pipeline.async_update_pipeline(
-        hass,
-        stored_pipeline,
-        conversation_engine=LIVE_AGENT_ID,
-        stt_engine=None,
-        tts_engine=None,
-    )
-    assert not assist_pipeline.async_pipeline_supports_live(hass, stored_pipeline.id)
-    # The preferred pipeline is the stored pipeline
-    assert not assist_pipeline.async_pipeline_supports_live(hass, None)
-    assert not assist_pipeline.async_pipeline_supports_live(
-        hass, "live_conversation.not_there"
-    )
-
-
-@pytest.mark.usefixtures("init_audio_agent", "live_agent")
-async def test_pipeline_of_live_conversation_entity(
-    hass: HomeAssistant, hass_ws_client: WebSocketGenerator
-) -> None:
-    """Test that a live conversation entity has a pipeline."""
-    pipelines = async_get_live_conversation_entity_pipelines(hass)
-
-    assert [pipeline.id for pipeline in pipelines] == [LIVE_AGENT_ID]
-    assert pipelines[0] == assist_pipeline.async_get_pipeline(hass, LIVE_AGENT_ID)
-    assert pipelines[0].name == "Live Agent"
-    assert pipelines[0].conversation_engine == LIVE_AGENT_ID
-    assert pipelines[0].stt_engine is None
-    assert pipelines[0].tts_engine is None
-    # It is not a conversation entity that takes voice commands
-    assert [
-        pipeline.id for pipeline in async_get_conversation_entity_pipelines(hass)
-    ] == [AUDIO_AGENT_ID]
-
-    client = await hass_ws_client(hass)
-    await client.send_json_auto_id(
-        {"type": "assist_pipeline/pipeline/get", "pipeline_id": LIVE_AGENT_ID}
-    )
-    msg = await client.receive_json()
-    assert msg["success"]
-    assert msg["result"]["id"] == LIVE_AGENT_ID
-
-    await client.send_json_auto_id({"type": "assist_pipeline/pipeline/list"})
-    msg = await client.receive_json()
-    assert [pipeline["id"] for pipeline in msg["result"]["pipelines"][1:]] == [
-        AUDIO_AGENT_ID,
-        LIVE_AGENT_ID,
-    ]
-    assert msg["result"]["live_pipelines"] == [LIVE_AGENT_ID]
-
-
-@pytest.mark.usefixtures("init_components")
-async def test_pipeline_of_missing_live_conversation_entity(
-    hass: HomeAssistant,
-) -> None:
-    """Test that a live conversation entity that does not exist has no pipeline."""
-    with pytest.raises(assist_pipeline.PipelineNotFound):
-        assist_pipeline.async_get_pipeline(hass, "live_conversation.not_there")
+    assert msg["error"]["code"] == "pipeline-not-found"
 
 
 async def test_live_session_websocket(
@@ -856,19 +745,12 @@ async def test_live_session_websocket(
     live_agent.live_session_handler = handler
     client = await hass_ws_client(hass)
 
-    await client.send_json_auto_id({"type": "assist_pipeline/pipeline/list"})
-    msg = await client.receive_json()
-    assert msg["result"]["live_pipelines"] == [LIVE_AGENT_ID]
-
     await client.send_json_auto_id(
         {
-            "type": "assist_pipeline/run",
-            "start_stage": "stt",
-            "end_stage": "tts",
+            "type": "assist_pipeline/live_session/run",
+            "entity_id": LIVE_AGENT_ID,
             "input": {"sample_rate": 16000},
-            "pipeline": LIVE_AGENT_ID,
-            "live": True,
-            "live_start_message": "Hello",
+            "start_message": "Hello",
         }
     )
     msg = await client.receive_json()
@@ -877,6 +759,7 @@ async def test_live_session_websocket(
     msg = await client.receive_json()
     assert msg["event"]["type"] == "run-start"
     data = msg["event"]["data"]
+    assert data["entity_id"] == LIVE_AGENT_ID
     assert data["live"] is True
     handler_id = data["runner_data"]["stt_binary_handler_id"]
     # A live session has no fixed length
@@ -899,3 +782,23 @@ async def test_live_session_websocket(
     await client.send_json_auto_id({"type": "ping"})
     assert (await client.receive_json())["type"] == "pong"
     assert "non-existing handler" not in caplog.text
+
+
+@pytest.mark.usefixtures("init_audio_agent")
+async def test_live_session_websocket_entity_not_found(
+    hass: HomeAssistant, hass_ws_client: WebSocketGenerator
+) -> None:
+    """Test a live session of a WebSocket client with an ID that is not live."""
+    client = await hass_ws_client(hass)
+
+    await client.send_json_auto_id(
+        {
+            "type": "assist_pipeline/live_session/run",
+            "entity_id": AUDIO_AGENT_ID,
+            "input": {"sample_rate": 16000},
+        }
+    )
+    msg = await client.receive_json()
+
+    assert not msg["success"]
+    assert msg["error"]["code"] == "live-conversation-entity-not-found"
