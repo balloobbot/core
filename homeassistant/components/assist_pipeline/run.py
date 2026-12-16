@@ -31,12 +31,9 @@ from .default_pipeline import _DefaultPipelineProcessor
 from .error import (
     DuplicateWakeUpDetectedError,
     InvalidPipelineStagesError,
-    LiveSessionRequiredError,
     PipelineError,
     SpeechToTextError,
 )
-from .live_audio import LiveAudioStream
-from .live_session import _LiveSessionProcessor
 from .models import (
     PIPELINE_STAGE_ORDER,
     AudioSettings,
@@ -47,7 +44,6 @@ from .models import (
     PipelineStage,
     WakeWordSettings,
 )
-from .pipeline import async_pipeline_supports_live
 from .runtime import KEY_ASSIST_PIPELINE, PipelineRunDebug
 
 _LOGGER = logging.getLogger(__name__)
@@ -59,7 +55,7 @@ class _PipelineProcessor(Protocol):
     """Implementation boundary for processing a pipeline run."""
 
     @property
-    def response_audio(self) -> tts.ResultStream | LiveAudioStream | None:
+    def response_audio(self) -> tts.ResultStream | None:
         """Return the response audio stream."""
 
     @property
@@ -94,12 +90,6 @@ class PipelineRun:
     tts_audio_output: str | dict[str, Any] | None = None
     wake_word_settings: WakeWordSettings | None = None
     audio_settings: AudioSettings = field(default_factory=AudioSettings)
-    live: bool = False
-    """The run is one live session, without stages."""
-    live_start_message: str | None = None
-    """Message that the live conversation entity says first in the live session."""
-    live_single_command: bool = False
-    """The live session is for one command of the user."""
 
     id: str = field(default_factory=ulid_util.ulid_now)
     debug_recording_thread: Thread | None = None
@@ -107,8 +97,6 @@ class PipelineRun:
     debug_recording_queue: Queue[str | bytes | None] | None = None
     """Queue to communicate with the debug recording thread."""
     wake_word_verification: str | None = field(init=False, default=None)
-    end_reason: str | None = field(init=False, default=None)
-    """Why a live session ended."""
     _device_id: str | None = None
     _satellite_id: str | None = None
     _processor: _PipelineProcessor = field(init=False, repr=False)
@@ -183,8 +171,6 @@ class PipelineRun:
             data["satellite_id"] = satellite_id
         if self.runner_data is not None:
             data["runner_data"] = self.runner_data
-        if self.live:
-            data["live"] = True
         if (response_audio := self._processor.response_audio) is not None:
             data["tts_output"] = {
                 "token": response_audio.token,
@@ -208,12 +194,12 @@ class PipelineRun:
         try:
             self.capture_audio(None)
             await self._stop_debug_recording_thread()
-            data: dict[str, Any] = {}
-            if self.wake_word_verification is not None:
-                data["wake_word_verification"] = self.wake_word_verification
-            if self.end_reason is not None:
-                data["reason"] = self.end_reason
-            self.process_event(PipelineEvent(PipelineEventType.RUN_END, data or None))
+            data = (
+                {"wake_word_verification": self.wake_word_verification}
+                if self.wake_word_verification is not None
+                else None
+            )
+            self.process_event(PipelineEvent(PipelineEventType.RUN_END, data))
         finally:
             self._unregister()
 
@@ -221,7 +207,7 @@ class PipelineRun:
         """Validate input and prepare the pipeline processor."""
         self._set_request_identity(pipeline_input)
         try:
-            await self._async_validate(pipeline_input)
+            await self._processor.async_validate(pipeline_input)
         except BaseException:
             self._cleanup_failed_processor()
             self._unregister()
@@ -237,7 +223,7 @@ class PipelineRun:
         try:
             if validate:
                 try:
-                    await self._async_validate(pipeline_input)
+                    await self._processor.async_validate(pipeline_input)
                 except PipelineError as err:
                     validation_error = err
 
@@ -260,13 +246,6 @@ class PipelineRun:
             raise
         finally:
             await self.end()
-
-    async def _async_validate(self, pipeline_input: PipelineInput) -> None:
-        """Validate the run and its input, and prepare the pipeline processor."""
-        # A live conversation entity takes no text and no voice commands
-        if not self.live and async_pipeline_supports_live(self.hass, self.pipeline.id):
-            raise LiveSessionRequiredError
-        await self._processor.async_validate(pipeline_input)
 
     async def _async_process(
         self,
@@ -438,10 +417,6 @@ def _async_should_use_agent_pipeline(
 
 def _create_pipeline_processor(run: PipelineRun) -> _PipelineProcessor:
     """Create the processor of the pipeline run."""
-    if run.live:
-        return _LiveSessionProcessor(
-            run, run.live_start_message, run.live_single_command
-        )
     if _async_should_use_agent_pipeline(
         run.hass, run.pipeline, run.start_stage, run.end_stage
     ):

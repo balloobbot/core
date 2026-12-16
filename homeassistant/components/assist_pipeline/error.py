@@ -85,13 +85,3 @@ class InvalidPipelineStagesError(PipelineRunValidationError):
         super().__init__(
             f"Invalid stage combination: start={start_stage}, end={end_stage}"
         )
-
-
-class LiveSessionRequiredError(PipelineError):
-    """Error when a run of the pipeline of a live conversation entity is not live."""
-
-    def __init__(self) -> None:
-        """Set error message."""
-        super().__init__(
-            "live-session-required", "the pipeline only supports live sessions"
-        )

@@ -25,6 +25,7 @@ from .const import (
 )
 from .error import PipelineNotFound
 from .live_audio import LiveAudioStream, LiveAudioView, async_get_live_audio_stream
+from .live_session import LiveRun, async_is_live_conversation_entity
 from .models import (
     AudioSettings,
     Pipeline,
@@ -38,7 +39,6 @@ from .pipeline import (
     async_create_default_pipeline,
     async_get_pipeline,
     async_get_pipelines,
-    async_pipeline_supports_live,
     async_setup_pipeline_store,
     async_update_pipeline,
 )
@@ -77,8 +77,9 @@ __all__ = (
     "async_get_pipeline",
     "async_get_pipelines",
     "async_get_selected_pipeline_id",
+    "async_is_live_conversation_entity",
+    "async_live_session_from_audio_stream",
     "async_pipeline_from_audio_stream",
-    "async_pipeline_supports_live",
     "async_setup_pipeline_store",
     "async_update_pipeline",
     "indexed_select_key",
@@ -129,13 +130,8 @@ async def async_pipeline_from_audio_stream(
     start_stage: PipelineStage = PipelineStage.STT,
     end_stage: PipelineStage = PipelineStage.TTS,
     conversation_extra_system_prompt: str | None = None,
-    live: bool = False,
-    live_start_message: str | None = None,
-    live_single_command: bool = False,
 ) -> None:
     """Create an audio pipeline from an audio stream.
-
-    A live run is one session with the live conversation entity of the pipeline.
 
     Raises PipelineNotFound if no pipeline is found.
     """
@@ -162,9 +158,49 @@ async def async_pipeline_from_audio_stream(
                 tts_audio_output=tts_audio_output,
                 wake_word_settings=wake_word_settings,
                 audio_settings=audio_settings or AudioSettings(),
-                live=live,
-                live_start_message=live_start_message,
-                live_single_command=live_single_command,
             ),
         )
         await pipeline_input.execute(validate=True)
+
+
+async def async_live_session_from_audio_stream(
+    hass: HomeAssistant,
+    *,
+    context: Context,
+    event_callback: PipelineEventCallback,
+    audio_stream: AsyncIterable[bytes],
+    entity_id: str,
+    wake_word_phrase: str | None = None,
+    wake_word_audio_ms: int | None = None,
+    conversation_id: str | None = None,
+    start_message: str | None = None,
+    single_command: bool = False,
+    extra_system_prompt: str | None = None,
+    audio_output_options: dict[str, Any] | None = None,
+    audio_settings: AudioSettings | None = None,
+    device_id: str | None = None,
+    satellite_id: str | None = None,
+) -> None:
+    """Hold a live session of a live conversation entity with an audio stream.
+
+    The live conversation entity says start_message first. With
+    single_command, the session is for one command of the user.
+    """
+    await LiveRun(
+        hass,
+        context=context,
+        entity_id=entity_id,
+        event_callback=event_callback,
+        start_message=start_message,
+        single_command=single_command,
+        extra_system_prompt=extra_system_prompt,
+        audio_output_options=audio_output_options,
+        audio_settings=audio_settings,
+        device_id=device_id,
+        satellite_id=satellite_id,
+    ).async_run(
+        audio_stream,
+        conversation_id=conversation_id,
+        wake_word_phrase=wake_word_phrase,
+        wake_word_audio_ms=wake_word_audio_ms,
+    )
