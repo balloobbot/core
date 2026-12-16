@@ -19,7 +19,7 @@ class PipelineController(Protocol):
     wake_word_verification: str | None
     end_reason: str | None
     live_start_message: str | None
-    live_listening_message: str | None
+    live_single_command: bool
 
     @property
     def hass(self) -> HomeAssistant:
