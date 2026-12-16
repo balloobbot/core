@@ -98,8 +98,8 @@ class PipelineRun:
     """The run is one live session, without stages."""
     live_start_message: str | None = None
     """Message that the live conversation entity says first in the live session."""
-    live_listening_message: str | None = None
-    """System message for the entity when the live session starts in silence."""
+    live_single_command: bool = False
+    """The live session is for one command of the user."""
 
     id: str = field(default_factory=ulid_util.ulid_now)
     debug_recording_thread: Thread | None = None
@@ -439,7 +439,9 @@ def _async_should_use_agent_pipeline(
 def _create_pipeline_processor(run: PipelineRun) -> _PipelineProcessor:
     """Create the processor of the pipeline run."""
     if run.live:
-        return _LiveSessionProcessor(run)
+        return _LiveSessionProcessor(
+            run, run.live_start_message, run.live_single_command
+        )
     if _async_should_use_agent_pipeline(
         run.hass, run.pipeline, run.start_stage, run.end_stage
     ):
