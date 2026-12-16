@@ -30,6 +30,9 @@ class PipelineConversationData:
     continue_conversation_agent: str | None = None
     """The agent that requested the conversation to be continued."""
 
+    no_speech_prompted: bool = False
+    """The last run heard no speech and asked what the user wants."""
+
 
 @callback
 def async_get_intent_agent(

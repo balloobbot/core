@@ -395,6 +395,46 @@ async def test_a_provider_that_never_ends_the_command(
     assert b"".join(mock_stt_provider_entity.received) == COMMAND * 3
 
 
+@pytest.mark.parametrize(
+    ("answers", "prompts"),
+    [
+        ([(0, accepted(MS_PER_CHUNK))], True),
+        ([(0, accepted(MS_PER_CHUNK)), (2, speech_started(20))], False),
+    ],
+)
+@pytest.mark.usefixtures("init_components")
+async def test_a_run_without_speech_asks_what_the_user_wants(
+    hass: HomeAssistant,
+    mock_stt_provider_entity: MockSTTProviderEntity,
+    answers: list[tuple[int, Answer]],
+    prompts: bool,
+) -> None:
+    """Test the run asks what the user wants when the app hears no speech."""
+    with patch(
+        "homeassistant.components.assist_pipeline.default_pipeline.NO_SPEECH_TIMEOUT_MS",
+        3 * MS_PER_CHUNK,
+    ):
+        events = await _async_run_pipeline(
+            hass,
+            _audio_stream(WAKE, COMMAND, COMMAND, COMMAND, COMMAND, COMMAND),
+            is_vad_enabled=True,
+            client=MockClient(answers),
+            end_stage=assist_pipeline.PipelineStage.TTS,
+        )
+
+    tts_inputs = [
+        event.data["tts_input"]
+        for event in events
+        if event.type is PipelineEventType.TTS_START
+    ]
+    if prompts:
+        assert tts_inputs == ["Hmm?"]
+        assert b"".join(mock_stt_provider_entity.received) == COMMAND * 3
+    else:
+        assert tts_inputs != ["Hmm?"]
+        assert b"".join(mock_stt_provider_entity.received) == COMMAND * 5
+
+
 @pytest.mark.usefixtures("init_components")
 async def test_a_provider_that_goes_away_ends_the_command_there(
     hass: HomeAssistant, mock_stt_provider_entity: MockSTTProviderEntity

@@ -66,6 +66,10 @@ STREAM_RESPONSE_CHARS = 60
 RUN_COMMAND_TIMEOUT_MS = 15_000
 """The segmenter's cap, kept while a run says where the command ends."""
 
+NO_SPEECH_TIMEOUT_MS = 3_000
+"""How long a run that follows a wake word waits for speech to start."""
+NO_SPEECH_PROMPT = "Hmm?"
+
 
 @callback
 def _async_local_fallback_intent_filter(result: RecognizeResult) -> bool:
@@ -94,6 +98,7 @@ class _DefaultPipelineProcessor:
     _invalidated: bool = field(init=False, default=False)
     _stt_last_timestamp_ms: int | None = field(init=False, default=None)
     _sent_stt_vad_end: bool = field(init=False, default=False)
+    _no_speech: bool = field(init=False, default=False)
     intent_agent: conversation.AgentInfo | None = field(init=False, default=None)
 
     def __post_init__(self) -> None:
@@ -336,8 +341,13 @@ class _DefaultPipelineProcessor:
         self,
         metadata: stt.SpeechMetadata,
         stream: AsyncIterable[EnhancedAudioChunk],
-    ) -> str:
-        """Run speech-to-text portion of pipeline. Returns the spoken text."""
+        no_speech_timeout_ms: int | None = None,
+    ) -> str | None:
+        """Run speech-to-text portion of pipeline.
+
+        Returns the spoken text, or None if no speech started within
+        no_speech_timeout_ms.
+        """
         # Create a background task to prepare the conversation agents
         if self.intent_agent:
             self.host.hass.async_create_background_task(
@@ -387,7 +397,15 @@ class _DefaultPipelineProcessor:
             else:
                 command_timeout_ms = RUN_COMMAND_TIMEOUT_MS
 
-        if stt_vad is None:
+        speech_start_vad: VoiceCommandSegmenter | None = None
+        if not is_vad_enabled:
+            no_speech_timeout_ms = None
+        elif (no_speech_timeout_ms is not None) and (run is None) and (stt_vad is None):
+            # The engine finds the end of the command itself.
+            # This finds only the start of speech.
+            speech_start_vad = VoiceCommandSegmenter()
+
+        if (stt_vad is None) and (speech_start_vad is None):
             # Nothing reads the speech probability of the audio from here on
             self._audio_input.stop_vad()
 
@@ -405,6 +423,8 @@ class _DefaultPipelineProcessor:
                     stt_vad=stt_vad,
                     run=run,
                     command_timeout_ms=command_timeout_ms,
+                    speech_start_vad=speech_start_vad,
+                    no_speech_timeout_ms=no_speech_timeout_ms,
                 ),
             )
         except hass_nabucasa.auth.Unauthenticated as src_error:
@@ -420,6 +440,10 @@ class _DefaultPipelineProcessor:
             ) from src_error
 
         _LOGGER.debug("speech-to-text result %s", result)
+
+        if self._no_speech:
+            # The engine heard audio without speech. Its result is not a command.
+            return None
 
         # The provider found the end of speech by returning the transcript --
         # unless something already said where the command ended, or the run
@@ -460,6 +484,8 @@ class _DefaultPipelineProcessor:
         stt_vad: VoiceCommandSegmenter | None,
         run: voice_support.AudioRun | None = None,
         command_timeout_ms: int | None = None,
+        speech_start_vad: VoiceCommandSegmenter | None = None,
+        no_speech_timeout_ms: int | None = None,
         sample_rate: int = SAMPLE_RATE,
         sample_width: int = SAMPLE_WIDTH,
     ) -> AsyncGenerator[bytes]:
@@ -473,11 +499,11 @@ class _DefaultPipelineProcessor:
 
         async for chunk in audio_stream:
             self.host.capture_audio(chunk.audio)
+            chunk_seconds = (len(chunk.audio) // sample_width) / sample_rate
+            if first_timestamp_ms is None:
+                first_timestamp_ms = chunk.timestamp_ms
 
             if run is not None:
-                if first_timestamp_ms is None:
-                    first_timestamp_ms = chunk.timestamp_ms
-
                 if (not sent_vad_start) and (run.speech_started_ms is not None):
                     self._async_stt_vad_start(run.speech_started_ms)
                     sent_vad_start = True
@@ -508,7 +534,6 @@ class _DefaultPipelineProcessor:
                     break
 
             if stt_vad is not None:
-                chunk_seconds = (len(chunk.audio) // sample_width) / sample_rate
                 if not stt_vad.process(chunk_seconds, chunk.speech_probability):
                     # Silence detected at the end of voice command
                     self._async_stt_vad_end(chunk.timestamp_ms)
@@ -518,6 +543,24 @@ class _DefaultPipelineProcessor:
                     # Speech detected at start of voice command
                     self._async_stt_vad_start(chunk.timestamp_ms)
                     sent_vad_start = True
+
+            if no_speech_timeout_ms is not None:
+                if speech_start_vad is not None:
+                    speech_start_vad.process(chunk_seconds, chunk.speech_probability)
+                if sent_vad_start or (
+                    (speech_start_vad is not None) and speech_start_vad.in_command
+                ):
+                    no_speech_timeout_ms = None
+                    if speech_start_vad is not None:
+                        # Nothing reads the speech probability from here on
+                        self._audio_input.stop_vad()
+                elif chunk.timestamp_ms - first_timestamp_ms >= no_speech_timeout_ms:
+                    _LOGGER.debug(
+                        "No speech started within %s ms", no_speech_timeout_ms
+                    )
+                    self._no_speech = True
+                    self._async_stt_vad_end(chunk.timestamp_ms)
+                    break
 
             self._stt_last_timestamp_ms = chunk.timestamp_ms
             yield chunk.audio
@@ -536,6 +579,36 @@ class _DefaultPipelineProcessor:
         self.host.process_event(
             PipelineEvent(PipelineEventType.STT_VAD_END, {"timestamp": timestamp_ms})
         )
+
+    @callback
+    def _async_no_speech_prompt(self, conversation_id: str) -> str:
+        """Ask what the user wants, and ask the satellite to listen again.
+
+        Returns the text to speak.
+        """
+        if TYPE_CHECKING:
+            assert self._conversation_data is not None
+        intent_response = intent.IntentResponse(
+            language=intent_input_language(self.host.pipeline)
+        )
+        intent_response.async_set_speech(NO_SPEECH_PROMPT)
+        conversation_result = conversation.ConversationResult(
+            response=intent_response,
+            conversation_id=conversation_id,
+            continue_conversation=True,
+        )
+        # Satellites read the request to listen again from the intent result
+        self.host.process_event(
+            PipelineEvent(
+                PipelineEventType.INTENT_END,
+                {
+                    "processed_locally": True,
+                    "intent_output": conversation_result.as_dict(),
+                },
+            )
+        )
+        self._conversation_data.no_speech_prompted = True
+        return NO_SPEECH_PROMPT
 
     @callback
     def prepare_recognize_intent(self, session: chat_session.ChatSession) -> None:
@@ -993,9 +1066,27 @@ class _DefaultPipelineProcessor:
 
                 stt_input_stream = buffer_then_audio_stream()
 
+            no_speech_timeout_ms: int | None = None
+            if (self.tts_stream is not None) and (
+                (conversation_data := self._conversation_data) is not None
+            ):
+                # Only a run that follows a wake word asks what the user wants.
+                # The run that listens for the answer to a question does not.
+                if (
+                    (
+                        (request.wake_word_phrase is not None)
+                        or (self.host.start_stage == PipelineStage.WAKE_WORD)
+                    )
+                    and (not self._intent_agent_only)
+                    and (not conversation_data.no_speech_prompted)
+                ):
+                    no_speech_timeout_ms = NO_SPEECH_TIMEOUT_MS
+                conversation_data.no_speech_prompted = False
+
             intent_input = await self.speech_to_text(
                 request.stt_metadata,
                 stt_input_stream,
+                no_speech_timeout_ms,
             )
             # The run ends with the command
             await self._audio_input.async_close_run()
@@ -1005,7 +1096,12 @@ class _DefaultPipelineProcessor:
             tts_input = request.tts_input
             all_targets_in_satellite_area = False
 
-            if current_stage == PipelineStage.INTENT:
+            if self._no_speech:
+                tts_input = self._async_no_speech_prompt(
+                    request.session.conversation_id
+                )
+                current_stage = PipelineStage.TTS
+            elif current_stage == PipelineStage.INTENT:
                 # intent-recognition
                 assert intent_input is not None
                 (
