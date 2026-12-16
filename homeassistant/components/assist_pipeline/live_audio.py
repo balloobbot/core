@@ -1,4 +1,4 @@
-"""Audio of the conversation entity in a live session."""
+"""Audio of the live conversation entity in a live session."""
 
 import asyncio
 from collections.abc import AsyncGenerator
@@ -24,12 +24,12 @@ DATA_LIVE_AUDIO_STREAMS: HassKey[dict[str, LiveAudioStream]] = HassKey(
 
 
 class LiveAudioStream:
-    """Audio of the conversation entity in a live session.
+    """Audio of the live conversation entity in a live session.
 
     A satellite uses it like a text-to-speech result stream: by token, URL and
     async_stream_result. The audio has the preferred format of the options, and
-    is WAV in the format of the conversation entity without them. It is not
-    stored, and it has one consumer.
+    is WAV in the format of the entity without them. It is not stored, and it
+    has one consumer.
     """
 
     def __init__(self, hass: HomeAssistant, options: dict[str, Any]) -> None:
