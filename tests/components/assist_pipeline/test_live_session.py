@@ -16,6 +16,7 @@ from homeassistant.components import (
     tts,
 )
 from homeassistant.components.assist_pipeline import PipelineEventType
+from homeassistant.components.assist_pipeline.live_session import _LISTENING_MESSAGE
 from homeassistant.components.assist_pipeline.pipeline import (
     async_get_conversation_entity_pipelines,
     async_get_live_conversation_entity_pipelines,
@@ -308,32 +309,32 @@ SILENCE_MESSAGE = (
 
 
 @pytest.mark.parametrize(
-    ("listening_message", "speech_chunks", "expected_messages", "expected_chunks"),
+    ("single_command", "speech_chunks", "expected_messages", "expected_chunks"),
     [
         # System message after 5 chunks of silence, end after 5 more
-        (None, (), [SILENCE_MESSAGE], 10),
+        (False, (), [SILENCE_MESSAGE], 10),
         # The user speaks after the system message: a new system message comes first
-        (None, (5, 6), [SILENCE_MESSAGE, SILENCE_MESSAGE], 17),
+        (False, (5, 6), [SILENCE_MESSAGE, SILENCE_MESSAGE], 17),
         # Speech that is too short does not end the silence
-        (None, (5,), [SILENCE_MESSAGE], 11),
+        (False, (5,), [SILENCE_MESSAGE], 11),
         # The listening message comes after 2 chunks of silence at the start
-        ("Say hmm", (), ["Say hmm"], 7),
+        (True, (), [_LISTENING_MESSAGE], 7),
         # Short sounds that are far apart do not end the silence
-        (None, (5, 8), [SILENCE_MESSAGE], 12),
+        (False, (5, 8), [SILENCE_MESSAGE], 12),
         # The user answers the listening message. No question comes after it.
-        ("Say hmm", (2, 3), ["Say hmm"], 14),
+        (True, (2, 3), [_LISTENING_MESSAGE], 14),
         # No listening message after the user spoke
-        ("Say hmm", (0, 1), [], 12),
+        (True, (0, 1), [], 12),
         # A short sound delays the listening message
-        ("Say hmm", (1,), ["Say hmm"], 9),
+        (True, (1,), [_LISTENING_MESSAGE], 9),
         # No listening message while the user starts to speak
-        ("Say hmm", (1, 3, 4), [], 15),
+        (True, (1, 3, 4), [], 15),
     ],
 )
 async def test_live_session_silence(
     hass: HomeAssistant,
     live_agent: MockLiveConversationEntity,
-    listening_message: str | None,
+    single_command: bool,
     speech_chunks: tuple[int, ...],
     expected_messages: list[str],
     expected_chunks: int,
@@ -388,7 +389,7 @@ async def test_live_session_silence(
         mock_micro_vad.return_value.Process10ms.side_effect = score
         async with asyncio.timeout(5):
             await _async_run_live(
-                hass, audio(), events, live_listening_message=listening_message
+                hass, audio(), events, live_single_command=single_command
             )
 
     assert messages == expected_messages
@@ -458,7 +459,7 @@ async def test_live_session_listening_answer_not_kept(
                     hass,
                     audio(),
                     [],
-                    live_listening_message="Say hmm",
+                    live_single_command=True,
                     conversation_id="test-conversation",
                 )
             # The second session has no speech of the user
@@ -528,9 +529,7 @@ async def test_live_session_follow_up_after_hang_up(
     ):
         mock_micro_vad.return_value.Process10ms.side_effect = score
         async with asyncio.timeout(5):
-            await _async_run_live(
-                hass, audio(), events, live_listening_message="Say hmm"
-            )
+            await _async_run_live(hass, audio(), events, live_single_command=True)
 
     assert chunks == expected_chunks
     assert hung_up is expected_hung_up
