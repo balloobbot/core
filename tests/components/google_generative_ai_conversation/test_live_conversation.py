@@ -8,10 +8,12 @@ from unittest.mock import MagicMock, Mock
 from google.genai.types import (
     Content,
     FunctionCall,
+    LiveServerContent,
     LiveServerMessage,
     LiveServerToolCall,
     Modality,
     Part,
+    Transcription,
 )
 import pytest
 
@@ -27,6 +29,7 @@ from homeassistant.helpers import chat_session, entity_registry as er
 
 from . import API_ERROR_500
 from .test_conversation_live import (
+    GENERATION_COMPLETE,
     INPUT_FORMAT,
     TURN_COMPLETE,
     MockLiveSession,
@@ -397,3 +400,69 @@ async def test_live_session_hang_up_result(
         task.cancel()
         with suppress(asyncio.CancelledError):
             await task
+
+
+@pytest.mark.usefixtures("mock_init_live_component", "mock_live_connect")
+async def test_live_session_message_without_audio(
+    hass: HomeAssistant,
+    mock_live_session: MockLiveSession,  # noqa: F811
+) -> None:
+    """Test that the model says again a message that it gave without audio."""
+    text_only = LiveServerMessage(
+        server_content=LiveServerContent(
+            output_transcription=Transcription(text="Hello!")
+        )
+    )
+    mock_live_session.steps = [
+        [text_only, GENERATION_COMPLETE, TURN_COMPLETE],
+        [_speech(b"audio1", "Hello!"), GENERATION_COMPLETE, TURN_COMPLETE],
+    ]
+    audio_output = Mock(hung_up=False)
+
+    async def audio() -> AsyncGenerator[bytes]:
+        yield bytes(320)
+        await asyncio.Event().wait()
+
+    session = live_conversation.LiveSession(
+        context=Context(),
+        conversation_id=None,
+        device_id=None,
+        satellite_id=None,
+        language="en",
+        agent_id=AGENT_ID,
+        input_format=INPUT_FORMAT,
+        audio_input=audio(),
+        audio_output=audio_output,
+    )
+
+    with (
+        chat_session.async_get_chat_session(
+            hass, context=session.context
+        ) as session_of_chat,
+        conversation.async_get_chat_log(hass, session_of_chat) as chat_log,
+    ):
+        session.conversation_id = session_of_chat.conversation_id
+        task = hass.async_create_task(live_conversation.async_converse(hass, session))
+        while not audio_output.async_write.called:
+            await asyncio.sleep(0)
+        for _ in range(10):
+            await asyncio.sleep(0)
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
+
+        mock_live_session.send_client_content.assert_awaited_once_with(
+            turns=Content(
+                role="user",
+                parts=[
+                    Part(text="The user did not hear your last message. Say it again.")
+                ],
+            ),
+            turn_complete=True,
+        )
+        # The chat log has the message once
+        assert [
+            content.content
+            for content in chat_log.content
+            if isinstance(content, AssistantContent)
+        ] == ["Hello!"]
