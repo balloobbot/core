@@ -784,6 +784,44 @@ async def test_live_session_websocket(
     assert "non-existing handler" not in caplog.text
 
 
+async def test_live_session_websocket_connection_closed(
+    hass: HomeAssistant,
+    hass_ws_client: WebSocketGenerator,
+    live_agent: MockLiveConversationEntity,
+) -> None:
+    """Test that a live session closes when the WebSocket connection closes."""
+    chat_logs: list[conversation.ChatLog] = []
+
+    async def handler(
+        session: live_conversation.LiveSession, chat_log: conversation.ChatLog
+    ) -> None:
+        session.audio_output.async_start(OUTPUT_FORMAT)
+        assert [chunk async for chunk in session.audio_input] == []
+        chat_logs.append(chat_log)
+
+    live_agent.live_session_handler = handler
+    client = await hass_ws_client(hass)
+
+    await client.send_json_auto_id(
+        {
+            "type": "assist_pipeline/live_session/run",
+            "entity_id": LIVE_AGENT_ID,
+            "input": {"sample_rate": 16000},
+        }
+    )
+    assert (await client.receive_json())["success"]
+    assert (await client.receive_json())["event"]["type"] == "run-start"
+
+    await client.close()
+    async with asyncio.timeout(1):
+        while not chat_logs:
+            await asyncio.sleep(0)
+    await hass.async_block_till_done()
+
+    # The end of the session is not an error in the chat log
+    assert len(chat_logs[0].content) == 1
+
+
 @pytest.mark.usefixtures("init_audio_agent")
 async def test_live_session_websocket_entity_not_found(
     hass: HomeAssistant, hass_ws_client: WebSocketGenerator
