@@ -381,7 +381,7 @@ class ElevenLabsOptionsFlow(OptionsFlow):
 
 
 class ConversationSubentryFlowHandler(ConfigSubentryFlow):
-    """Handle the subentry flow of a conversation entity."""
+    """Handle the subentry flow of a live conversation entity."""
 
     def __init__(self) -> None:
         """Initialize the subentry flow."""
@@ -395,7 +395,7 @@ class ConversationSubentryFlowHandler(ConfigSubentryFlow):
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> SubentryFlowResult:
-        """Add a conversation entity."""
+        """Add a live conversation entity."""
         self.options = {
             CONF_PROMPT: llm.DEFAULT_INSTRUCTIONS_PROMPT,
             CONF_LLM_HASS_API: [llm.LLM_API_ASSIST],
@@ -408,14 +408,14 @@ class ConversationSubentryFlowHandler(ConfigSubentryFlow):
     async def async_step_reconfigure(
         self, user_input: dict[str, Any] | None = None
     ) -> SubentryFlowResult:
-        """Reconfigure a conversation entity."""
+        """Reconfigure a live conversation entity."""
         self.options = dict(self._get_reconfigure_subentry().data)
         return await self.async_step_init(user_input)
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> SubentryFlowResult:
-        """Manage the options of a conversation entity."""
+        """Manage the options of a live conversation entity."""
         entry: ElevenLabsConfigEntry = self._get_entry()
         if entry.state is not ConfigEntryState.LOADED:
             return self.async_abort(reason="entry_not_loaded")

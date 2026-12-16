@@ -1,4 +1,4 @@
-"""Conversation support for the ElevenLabs integration."""
+"""Live conversation support for the ElevenLabs integration."""
 
 import asyncio
 import base64
@@ -7,7 +7,7 @@ from contextlib import suppress
 import hashlib
 from http import HTTPStatus
 import logging
-from typing import Any, Literal, override
+from typing import Any, override
 
 import aiohttp
 from elevenlabs import AsyncElevenLabs
@@ -16,12 +16,12 @@ from elevenlabs.types import ConversationalConfig, ToolRequestModel
 from httpx2 import HTTPError
 import probatio
 
-from homeassistant.components import conversation, ffmpeg
+from homeassistant.components import conversation, ffmpeg, live_conversation
 from homeassistant.config_entries import ConfigSubentry
 from homeassistant.const import CONF_LLM_HASS_API, CONF_PROMPT, MATCH_ALL
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers import intent, llm
+from homeassistant.helpers import llm
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
@@ -80,13 +80,13 @@ async def async_setup_entry(
     config_entry: ElevenLabsConfigEntry,
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
-    """Set up conversation entities."""
+    """Set up live conversation entities."""
     tools = ElevenLabsTools(hass, config_entry)
     for subentry in config_entry.subentries.values():
         if subentry.subentry_type != "conversation":
             continue
         async_add_entities(
-            [ElevenLabsConversationEntity(config_entry, subentry, tools)],
+            [ElevenLabsLiveConversationEntity(config_entry, subentry, tools)],
             config_subentry_id=subentry.subentry_id,
         )
 
@@ -229,8 +229,8 @@ class ElevenLabsTools:
         return tool_id
 
 
-class ElevenLabsConversationEntity(conversation.ConversationEntity):
-    """Conversation entity that holds live sessions with an ElevenLabs agent."""
+class ElevenLabsLiveConversationEntity(live_conversation.LiveConversationEntity):
+    """Live conversation entity that holds live sessions with an ElevenLabs agent."""
 
     _attr_has_entity_name = True
     _attr_name = None
@@ -252,37 +252,10 @@ class ElevenLabsConversationEntity(conversation.ConversationEntity):
             manufacturer="ElevenLabs",
             entry_type=DeviceEntryType.SERVICE,
         )
-        self._attr_supported_features = conversation.ConversationEntityFeature.LIVE
-        if subentry.data.get(CONF_LLM_HASS_API):
-            self._attr_supported_features |= (
-                conversation.ConversationEntityFeature.CONTROL
-            )
-
-    @property
-    @override
-    def supported_languages(self) -> list[str] | Literal["*"]:
-        """Return a list of supported languages."""
-        return MATCH_ALL
-
-    @override
-    async def _async_handle_message(
-        self,
-        user_input: conversation.ConversationInput,
-        chat_log: conversation.ChatLog,
-    ) -> conversation.ConversationResult:
-        """Refuse a text or voice command: an ElevenLabs agent only holds calls."""
-        response = intent.IntentResponse(language=user_input.language)
-        response.async_set_error(
-            intent.IntentResponseErrorCode.FAILED_TO_HANDLE,
-            "This conversation entity only supports live sessions",
-        )
-        return conversation.ConversationResult(
-            response=response, conversation_id=chat_log.conversation_id
-        )
 
     @override
     async def async_handle_live_session(
-        self, session: conversation.LiveSession, chat_log: conversation.ChatLog
+        self, session: live_conversation.LiveSession, chat_log: conversation.ChatLog
     ) -> None:
         """Hold a live session as one conversation with the ElevenLabs agent."""
         options = self._subentry.data
@@ -340,7 +313,7 @@ class ElevenLabsConversationEntity(conversation.ConversationEntity):
 
     def _create_initiation(
         self,
-        session: conversation.LiveSession,
+        session: live_conversation.LiveSession,
         chat_log: conversation.ChatLog,
         tool_ids: list[str],
     ) -> dict[str, Any]:
@@ -381,7 +354,7 @@ class _LiveSession:
         hass: HomeAssistant,
         chat_log: conversation.ChatLog,
         agent_id: str,
-        session: conversation.LiveSession,
+        session: live_conversation.LiveSession,
     ) -> None:
         """Initialize the session."""
         self._hass = hass

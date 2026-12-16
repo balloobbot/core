@@ -25,7 +25,7 @@ from .const import CONF_STT_MODEL, TOOLS_STORAGE_VERSION, tools_storage_key
 _LOGGER = logging.getLogger(__name__)
 
 PLATFORMS: list[Platform] = [
-    Platform.CONVERSATION,
+    Platform.LIVE_CONVERSATION,
     Platform.STT,
     Platform.TTS,
 ]

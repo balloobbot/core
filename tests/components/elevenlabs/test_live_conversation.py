@@ -1,4 +1,4 @@
-"""Tests for the ElevenLabs conversation entity."""
+"""Tests for the ElevenLabs live conversation entity."""
 
 import asyncio
 import base64
@@ -15,7 +15,7 @@ import probatio
 import pytest
 from pytest_homeassistant.common import MockConfigEntry
 
-from homeassistant.components import conversation, ffmpeg
+from homeassistant.components import conversation, ffmpeg, live_conversation
 from homeassistant.components.elevenlabs.const import (
     CONF_AGENT_ID,
     CONF_LLM,
@@ -23,7 +23,7 @@ from homeassistant.components.elevenlabs.const import (
     DOMAIN,
     tools_storage_key,
 )
-from homeassistant.components.elevenlabs.conversation import (
+from homeassistant.components.elevenlabs.live_conversation import (
     LIVE_FINISH_TIMEOUT,
     MS_PER_AUDIO_CHUNK,
     _format_schema,
@@ -32,7 +32,7 @@ from homeassistant.config_entries import ConfigSubentryData
 from homeassistant.const import CONF_LLM_HASS_API, CONF_PROMPT
 from homeassistant.core import Context, HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers import chat_session, entity_registry as er, intent, llm
+from homeassistant.helpers import chat_session, entity_registry as er, llm
 from homeassistant.helpers.json import json_dumps_sorted
 from homeassistant.setup import async_setup_component
 
@@ -250,7 +250,7 @@ def mock_websocket() -> Generator[MockWebSocket]:
     """Mock the connection to the agent."""
     websocket = MockWebSocket()
     with patch(
-        "homeassistant.components.elevenlabs.conversation.async_get_clientsession",
+        "homeassistant.components.elevenlabs.live_conversation.async_get_clientsession",
         return_value=Mock(ws_connect=websocket.connect),
     ):
         yield websocket
@@ -277,7 +277,7 @@ def mock_client(mock_async_client: MagicMock) -> MagicMock:
 
 @pytest.fixture
 def subentry_data() -> dict[str, Any]:
-    """Return the options of the conversation entity."""
+    """Return the options of the live conversation entity."""
     return {
         CONF_AGENT_ID: "agent_1",
         CONF_PROMPT: "You are a test.",
@@ -293,7 +293,7 @@ async def entity_id(
     subentry_data: dict[str, Any],
     entity_registry: er.EntityRegistry,
 ) -> str:
-    """Set up the integration with a conversation entity and return its ID."""
+    """Set up the integration with a live conversation entity and return its ID."""
     assert await async_setup_component(hass, "homeassistant", {})
     assert await async_setup_component(hass, "conversation", {})
     entry = MockConfigEntry(
@@ -315,7 +315,7 @@ async def entity_id(
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
     entity_id = entity_registry.async_get_entity_id(
-        "conversation", DOMAIN, "subentry_1"
+        "live_conversation", DOMAIN, "subentry_1"
     )
     assert entity_id is not None
     return entity_id
@@ -332,7 +332,7 @@ async def start_session(
     tasks: list[asyncio.Task[None]] = []
 
     def start(audio: MockAudio, **kwargs: Any) -> asyncio.Task[None]:
-        session = conversation.LiveSession(
+        session = live_conversation.LiveSession(
             context=Context(),
             conversation_id="conversation_1",
             device_id=None,
@@ -344,7 +344,7 @@ async def start_session(
             audio_output=audio,
             **kwargs,
         )
-        task = hass.async_create_task(conversation.async_converse_live(hass, session))
+        task = hass.async_create_task(live_conversation.async_converse(hass, session))
         tasks.append(task)
         return task
 
@@ -392,37 +392,11 @@ def _contents(chat_log: conversation.ChatLog) -> list[tuple[str, Any]]:
 
 
 async def test_entity(hass: HomeAssistant, entity_id: str) -> None:
-    """Test the conversation entity supports live sessions."""
-    info = conversation.async_get_agent_info(hass, entity_id)
-    assert info is not None
+    """Test the subentry gives a live conversation entity."""
+    assert entity_id == "live_conversation.phone"
+    assert live_conversation.async_get_live_conversation_entity(hass, entity_id)
     assert (state := hass.states.get(entity_id)) is not None
     assert state.name == "Phone"
-    assert info.supports_live is True
-    assert info.supports_audio_input is False
-    assert info.supports_audio_output is False
-
-
-@pytest.mark.parametrize(
-    "subentry_data",
-    [{CONF_AGENT_ID: "agent_1", CONF_VOICE: "voice2", CONF_LLM_HASS_API: ["assist"]}],
-)
-async def test_entity_control(hass: HomeAssistant, entity_id: str) -> None:
-    """Test the conversation entity with an LLM API can control the home."""
-    state = hass.states.get(entity_id)
-    assert state is not None
-    assert state.attributes["supported_features"] == (
-        conversation.ConversationEntityFeature.LIVE
-        | conversation.ConversationEntityFeature.CONTROL
-    )
-
-
-async def test_text_input(hass: HomeAssistant, entity_id: str) -> None:
-    """Test the entity refuses a text command."""
-    result = await conversation.async_converse(
-        hass, "Hello", None, Context(), agent_id=entity_id
-    )
-    assert result.response.response_type is intent.IntentResponseType.ERROR
-    assert result.response.error_code is intent.IntentResponseErrorCode.FAILED_TO_HANDLE
 
 
 async def test_live_session(
@@ -461,14 +435,14 @@ async def test_live_session(
     assert prompt["tool_ids"] == ["tool_hang_up_1"]
     assert prompt["prompt"].startswith("You are a test.")
     assert "Be brief." in prompt["prompt"]
-    assert conversation.LIVE_SESSION_PROMPT in prompt["prompt"]
+    assert live_conversation.LIVE_SESSION_PROMPT in prompt["prompt"]
 
     # The tool to hang up is a client tool in the workspace
     request = mock_client.conversational_ai.tools.create.await_args.kwargs["request"]
     assert request.tool_config.model_dump(exclude_none=True) == {
         "type": "client",
         "name": "hang_up",
-        "description": conversation.LiveHangUpTool.description,
+        "description": live_conversation.LiveHangUpTool.description,
         "expects_response": True,
         "response_timeout_secs": 60,
     }
@@ -523,7 +497,9 @@ async def test_live_session(
     mock_websocket.user_transcript("Goodbye.")
     mock_websocket.agent_audio(b"bye", 6)
     mock_websocket.agent_response("Goodbye!")
-    with patch("homeassistant.components.elevenlabs.conversation.LIVE_QUIET_TIME", 0.2):
+    with patch(
+        "homeassistant.components.elevenlabs.live_conversation.LIVE_QUIET_TIME", 0.2
+    ):
         mock_websocket.tool_call("hang_up", {})
         await _wait_for(lambda: audio.hung_up)
         # The session waits for the speech from before the tool call
@@ -617,7 +593,7 @@ async def test_tool_call(
             id="doorbell",
             name="Doorbell",
             api_prompt="You talk to a visitor.",
-            tools=[conversation.LiveHangUpTool(audio), tool],
+            tools=[live_conversation.LiveHangUpTool(audio), tool],
         ),
     )
     await _wait_for(lambda: mock_websocket.sent)
@@ -713,7 +689,7 @@ async def test_tools_are_reused(
 
     # The definition changed: the tool keeps its ID
     stored = hass_storage[tools_storage_key("entry_1")]["data"]["hang_up"]
-    with patch.object(conversation.LiveHangUpTool, "description", "End the call."):
+    with patch.object(live_conversation.LiveHangUpTool, "description", "End the call."):
         await hold_session()
     assert tools.create.await_count == 1
     tools.update.assert_awaited_once()
@@ -899,7 +875,7 @@ async def test_input_ends_tool_does_not_finish(
     await _wait_for(tool.called.is_set)
 
     with patch(
-        "homeassistant.components.elevenlabs.conversation.LIVE_FINISH_TIMEOUT", 0
+        "homeassistant.components.elevenlabs.live_conversation.LIVE_FINISH_TIMEOUT", 0
     ):
         audio.end_input()
         await task
@@ -1102,7 +1078,7 @@ async def test_input_is_converted(
 
     audio = MockAudio()
     with patch(
-        "homeassistant.components.elevenlabs.conversation.ffmpeg.async_convert_audio",
+        "homeassistant.components.elevenlabs.live_conversation.ffmpeg.async_convert_audio",
         convert,
     ):
         task = start_session(audio, input_format=input_format)
@@ -1207,7 +1183,9 @@ async def test_agent_does_not_start(
     """Test an agent that does not start the conversation."""
     audio = MockAudio()
     with (
-        patch("homeassistant.components.elevenlabs.conversation.CONNECT_TIMEOUT", 0),
+        patch(
+            "homeassistant.components.elevenlabs.live_conversation.CONNECT_TIMEOUT", 0
+        ),
         pytest.raises(HomeAssistantError),
     ):
         await start_session(audio)
