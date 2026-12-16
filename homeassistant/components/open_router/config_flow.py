@@ -3,6 +3,7 @@
 import logging
 from typing import Any, override
 
+import aiohttp
 import probatio
 from python_open_router import (
     Model,
@@ -36,12 +37,17 @@ from . import OpenRouterConfigEntry
 from .const import (
     CONF_OUTPUT_MODALITIES,
     CONF_REASONING,
+    CONF_VOICE,
     CONF_WEB_SEARCH,
     DOMAIN,
     RECOMMENDED_CONVERSATION_OPTIONS,
+    RECOMMENDED_LIVE_OPTIONS,
 )
 
 _LOGGER = logging.getLogger(__name__)
+
+REALTIME_MODELS_URL = "https://openrouter.ai/api/alpha/realtime/models"
+REALTIME_MODELS_TIMEOUT = 10
 
 # No "none" effort: off covers it, also for models without effort levels.
 REASONING_OPTIONS = [
@@ -92,6 +98,7 @@ class OpenRouterConfigFlow(ConfigFlow, domain=DOMAIN):
         return {
             "conversation": ConversationFlowHandler,
             "ai_task_data": AITaskDataFlowHandler,
+            "live": LiveFlowHandler,
         }
 
     @override
@@ -370,5 +377,120 @@ class AITaskDataFlowHandler(OpenRouterSubentryFlowHandler):
                         ),
                     ),
                 }
+            ),
+        )
+
+
+class LiveFlowHandler(ConfigSubentryFlow):
+    """Handle live conversation subentry flow."""
+
+    options: dict[str, Any]
+    models: dict[str, str]
+
+    async def _get_models(self) -> None:
+        """Fetch the realtime models that use the events of OpenAI Realtime.
+
+        The other realtime models have their own protocol.
+        """
+        async with async_get_clientsession(self.hass).get(
+            REALTIME_MODELS_URL,
+            headers={"Authorization": f"Bearer {self._get_entry().data[CONF_API_KEY]}"},
+            timeout=aiohttp.ClientTimeout(total=REALTIME_MODELS_TIMEOUT),
+        ) as response:
+            response.raise_for_status()
+            models = (await response.json())["data"]
+        self.models = {
+            model["id"]: model["name"]
+            for model in models
+            if any(
+                endpoint.get("event_schema") == "openai_realtime"
+                for endpoint in model["endpoints"]
+            )
+        }
+
+    @property
+    def _is_new(self) -> bool:
+        """Return if this is a new subentry."""
+        return self.source == SOURCE_USER
+
+    async def async_step_user(
+        self, user_input: dict[str, Any] | None = None
+    ) -> SubentryFlowResult:
+        """User flow to create a live conversation agent."""
+        self.options = RECOMMENDED_LIVE_OPTIONS.copy()
+        return await self.async_step_init(user_input)
+
+    async def async_step_reconfigure(
+        self, user_input: dict[str, Any] | None = None
+    ) -> SubentryFlowResult:
+        """Handle reconfiguration of a live conversation agent."""
+        self.options = self._get_reconfigure_subentry().data.copy()
+        return await self.async_step_init(user_input)
+
+    async def async_step_init(
+        self, user_input: dict[str, Any] | None = None
+    ) -> SubentryFlowResult:
+        """Manage live conversation agent configuration."""
+        if self._get_entry().state is not ConfigEntryState.LOADED:
+            return self.async_abort(reason="entry_not_loaded")
+
+        if user_input is not None:
+            # The input replaces the options, because a field that the user
+            # made empty is not in the input
+            if self._is_new:
+                return self.async_create_entry(
+                    title=self.models[user_input[CONF_MODEL]], data=user_input
+                )
+            return self.async_update_and_abort(
+                self._get_entry(),
+                self._get_reconfigure_subentry(),
+                data=user_input,
+            )
+
+        try:
+            await self._get_models()
+        except aiohttp.ClientError, TimeoutError:
+            return self.async_abort(reason="cannot_connect")
+
+        hass_apis = [
+            SelectOptionDict(label=api.name, value=api.id)
+            for api in llm.async_get_apis(self.hass)
+        ]
+        valid_api_ids = {api["value"] for api in hass_apis}
+
+        return self.async_show_form(
+            step_id="init",
+            data_schema=self.add_suggested_values_to_schema(
+                probatio.Schema(
+                    {
+                        probatio.Required(CONF_MODEL): SelectSelector(
+                            SelectSelectorConfig(
+                                options=[
+                                    SelectOptionDict(value=model_id, label=name)
+                                    for model_id, name in self.models.items()
+                                ],
+                                mode=SelectSelectorMode.DROPDOWN,
+                                sort=True,
+                            ),
+                        ),
+                        probatio.Optional(CONF_PROMPT): TemplateSelector(),
+                        probatio.Optional(CONF_LLM_HASS_API): SelectSelector(
+                            SelectSelectorConfig(
+                                options=hass_apis,
+                                multiple=True,
+                                mode=SelectSelectorMode.LIST,
+                            )
+                        ),
+                        probatio.Optional(CONF_VOICE): str,
+                    }
+                ),
+                {
+                    **self.options,
+                    CONF_LLM_HASS_API: [
+                        api
+                        for api in self.options.get(CONF_LLM_HASS_API, [])
+                        if api in valid_api_ids
+                    ],
+                },
             ),
         )

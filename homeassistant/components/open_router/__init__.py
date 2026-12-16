@@ -1,6 +1,10 @@
 """The OpenRouter integration."""
 
 from openai import AsyncOpenAI, AuthenticationError, OpenAIError
+
+# The client imports its realtime resource lazily on first use, which would
+# happen inside the event loop. Import it with the integration.
+from openai.resources.realtime import AsyncRealtime  # noqa: F401
 from python_open_router import (
     OpenRouterAuthenticationError,
     OpenRouterClient,
@@ -17,7 +21,7 @@ from homeassistant.helpers.httpx_client import get_async_client
 
 from .const import CONF_OUTPUT_MODALITIES, CONF_WEB_SEARCH, DOMAIN, LOGGER
 
-PLATFORMS = [Platform.AI_TASK, Platform.CONVERSATION]
+PLATFORMS = [Platform.AI_TASK, Platform.CONVERSATION, Platform.LIVE_CONVERSATION]
 
 type OpenRouterConfigEntry = ConfigEntry[AsyncOpenAI]
 
@@ -26,6 +30,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: OpenRouterConfigEntry) -
     """Set up OpenRouter from a config entry."""
     client = AsyncOpenAI(
         base_url="https://openrouter.ai/api/v1",
+        # The realtime API is in alpha and has its own path
+        websocket_base_url="wss://openrouter.ai/api/alpha",
         api_key=entry.data[CONF_API_KEY],
         http_client=get_async_client(hass),
     )

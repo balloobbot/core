@@ -1,0 +1,163 @@
+{
+  "data": [
+    {
+      "id": "elevenlabs/scribe-v3-live",
+      "name": "ElevenLabs: Scribe v3 Live",
+      "description": "ElevenLabs' Scribe v3 Live speech-to-text model, relayed over ElevenLabs' native realtime speech-to-text protocol and billed per session-hour.",
+      "created": 1796679290,
+      "input_modalities": [
+        {
+          "type": "audio"
+        }
+      ],
+      "output_modalities": [
+        {
+          "type": "transcription"
+        }
+      ],
+      "endpoints": [
+        {
+          "provider_name": "ElevenLabs",
+          "provider_slug": "elevenlabs",
+          "protocol": "elevenlabs_scribe",
+          "event_schema": "elevenlabs_scribe"
+        }
+      ]
+    },
+    {
+      "id": "x-ai/grok-voice",
+      "name": "xAI: Grok Voice",
+      "description": "xAI's Grok Voice speech-to-speech model, served over xAI's OpenAI-compatible Realtime API and billed per minute of session time.",
+      "created": 1795638381,
+      "input_modalities": [
+        {
+          "type": "audio"
+        },
+        {
+          "type": "text"
+        }
+      ],
+      "output_modalities": [
+        {
+          "type": "audio"
+        },
+        {
+          "type": "text"
+        }
+      ],
+      "endpoints": [
+        {
+          "provider_name": "SpaceXSI",
+          "provider_slug": "xai",
+          "protocol": "xai_realtime",
+          "event_schema": "openai_realtime"
+        }
+      ]
+    },
+    {
+      "id": "openai/gpt-live-1",
+      "name": "OpenAI: GPT-Live 1",
+      "description": "GPT-Live 1 is OpenAI's live voice model, served over OpenAI's Live sessions API and billed per minute of session time.",
+      "created": 1795638377,
+      "input_modalities": [
+        {
+          "type": "audio"
+        },
+        {
+          "type": "text"
+        }
+      ],
+      "output_modalities": [
+        {
+          "type": "audio"
+        },
+        {
+          "type": "text"
+        }
+      ],
+      "endpoints": [
+        {
+          "provider_name": "OpenAI",
+          "provider_slug": "openai",
+          "protocol": "openai_live",
+          "event_schema": "gpt_live"
+        }
+      ]
+    },
+    {
+      "id": "google/gemini-3.8-live",
+      "name": "Google: Gemini 3.8 Live",
+      "description": "Gemini 3.8 Live is a realtime speech-to-speech model from Google, built for low-latency voice agents and live spoken dialogue. On OpenRouter it is served over a WebSocket that uses OpenAI...",
+      "created": 1789709703,
+      "input_modalities": [
+        {
+          "type": "audio"
+        },
+        {
+          "type": "text"
+        },
+        {
+          "type": "image"
+        },
+        {
+          "type": "video"
+        }
+      ],
+      "output_modalities": [
+        {
+          "type": "audio"
+        },
+        {
+          "type": "text"
+        }
+      ],
+      "endpoints": [
+        {
+          "provider_name": "Google AI Studio",
+          "provider_slug": "google-ai-studio",
+          "protocol": "gemini_live",
+          "event_schema": "openai_realtime"
+        }
+      ]
+    },
+    {
+      "id": "openai/gpt-realtime-2.1",
+      "name": "OpenAI: GPT Realtime 2.1",
+      "description": "GPT-Realtime-2.1 is a realtime model that supports speech-to-speech interactions, tool use, instruction following, silence and noise detection, and interruption behavior.",
+      "created": 1788565114,
+      "input_modalities": [
+        {
+          "type": "audio"
+        },
+        {
+          "type": "text"
+        },
+        {
+          "type": "image"
+        }
+      ],
+      "output_modalities": [
+        {
+          "type": "audio"
+        },
+        {
+          "type": "text"
+        }
+      ],
+      "endpoints": [
+        {
+          "provider_name": "Azure",
+          "provider_slug": "azure",
+          "protocol": "azure_voice_live",
+          "event_schema": "openai_realtime"
+        },
+        {
+          "provider_name": "OpenAI",
+          "provider_slug": "openai",
+          "protocol": "openai_realtime",
+          "event_schema": "openai_realtime"
+        }
+      ]
+    }
+  ]
+}
