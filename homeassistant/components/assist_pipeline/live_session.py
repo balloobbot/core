@@ -188,9 +188,13 @@ class _LiveSessionProcessor:
     entity hangs up or the user closes the connection.
     """
 
-    def __init__(self, host: PipelineController) -> None:
+    def __init__(
+        self, host: PipelineController, start_message: str | None, single_command: bool
+    ) -> None:
         """Initialize the processor."""
         self.host = host
+        self._start_message = start_message
+        self._single_command = single_command
         self.response_audio: LiveAudioStream | None = None
         self._agent_id: str | None = None
         self._audio_input = AudioInput(host, find_command_end=False, score_speech=True)
@@ -288,7 +292,7 @@ class _LiveSessionProcessor:
             ),
             audio_input=self._async_input_audio(audio_stream),
             audio_output=self._output,
-            start_message=self.host.live_start_message,
+            start_message=self._start_message,
             extra_system_prompt=request.conversation_extra_system_prompt,
             system_messages=self._async_system_messages(),
         )
@@ -411,7 +415,7 @@ class _LiveSessionProcessor:
         if self._silence_message_sent:
             return self._silence_ms >= _SILENCE_CLOSE_SECONDS * 1000
         message, seconds = _SILENCE_MESSAGE, _SILENCE_MESSAGE_SECONDS
-        if single_command := self.host.live_single_command:
+        if self._single_command:
             if self._spoken:
                 # The entity asks no question in a session for one command.
                 # The session ends without a sound.
@@ -419,7 +423,7 @@ class _LiveSessionProcessor:
             message, seconds = _LISTENING_MESSAGE, _LISTENING_MESSAGE_SECONDS
         if self._silence_ms >= seconds * 1000:
             self._silence_message_sent = True
-            self._listening_message_sent = single_command
+            self._listening_message_sent = self._single_command
             self._silence_ms = 0
             _LOGGER.debug(
                 "Sending a system message after %s seconds of silence", seconds
@@ -435,7 +439,7 @@ class _LiveSessionProcessor:
     @callback
     def _async_hang_up(self) -> None:
         """End the input. The entity finishes its response and returns."""
-        if not self.host.live_single_command:
+        if not self._single_command:
             self._hung_up.set()
             return
         # The input ends when the user says nothing after the speech of the entity

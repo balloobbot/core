@@ -439,7 +439,9 @@ def _async_should_use_agent_pipeline(
 def _create_pipeline_processor(run: PipelineRun) -> _PipelineProcessor:
     """Create the processor of the pipeline run."""
     if run.live:
-        return _LiveSessionProcessor(run)
+        return _LiveSessionProcessor(
+            run, run.live_start_message, run.live_single_command
+        )
     if _async_should_use_agent_pipeline(
         run.hass, run.pipeline, run.start_stage, run.end_stage
     ):
