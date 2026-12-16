@@ -5,7 +5,7 @@ from typing import Any, TypedDict, Unpack, override
 
 import probatio
 
-from homeassistant.components import conversation, live_conversation, stt, websocket_api
+from homeassistant.components import conversation, stt, websocket_api
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.collection import (
     CollectionError,
@@ -221,33 +221,6 @@ def _async_get_pipeline_from_conversation_entity(
 
 
 @callback
-def _async_get_pipeline_from_live_conversation_entity(
-    hass: HomeAssistant, entity_id: str
-) -> Pipeline:
-    """Get a pipeline by live conversation entity ID.
-
-    The entity hears and speaks itself, so the pipeline has no engines.
-    """
-    if not async_pipeline_supports_live(hass, entity_id):
-        raise PipelineNotFound("pipeline_not_found", f"Pipeline {entity_id} not found")
-    state = hass.states.get(entity_id)
-    return Pipeline(
-        conversation_engine=entity_id,
-        conversation_language=hass.config.language,
-        language=hass.config.language,
-        name=state.name if state else entity_id,
-        stt_engine=None,
-        stt_language=None,
-        tts_engine=None,
-        tts_language=None,
-        tts_voice=None,
-        wake_word_entity=None,
-        wake_word_id=None,
-        id=entity_id,
-    )
-
-
-@callback
 def async_get_pipeline(hass: HomeAssistant, pipeline_id: str | None = None) -> Pipeline:
     """Get a pipeline by id or the preferred pipeline."""
     pipeline_data = hass.data[KEY_ASSIST_PIPELINE]
@@ -258,9 +231,6 @@ def async_get_pipeline(hass: HomeAssistant, pipeline_id: str | None = None) -> P
 
     if pipeline_id.startswith("conversation."):
         return _async_get_pipeline_from_conversation_entity(hass, pipeline_id)
-
-    if pipeline_id.startswith(f"{live_conversation.DOMAIN}."):
-        return _async_get_pipeline_from_live_conversation_entity(hass, pipeline_id)
 
     pipeline = pipeline_data.pipeline_store.data.get(pipeline_id)
 
@@ -295,38 +265,6 @@ def async_get_conversation_entity_pipelines(hass: HomeAssistant) -> list[Pipelin
     ]
     pipelines.sort(key=lambda pipeline: pipeline.name)
     return pipelines
-
-
-@callback
-def async_get_live_conversation_entity_pipelines(hass: HomeAssistant) -> list[Pipeline]:
-    """Get a pipeline for each live conversation entity.
-
-    Its pipeline is not stored, and the ID of the pipeline is the entity ID.
-    A run of the pipeline is a live session.
-    """
-    pipelines = [
-        _async_get_pipeline_from_live_conversation_entity(hass, entity_id)
-        for entity_id in hass.states.async_entity_ids(live_conversation.DOMAIN)
-        if async_pipeline_supports_live(hass, entity_id)
-    ]
-    pipelines.sort(key=lambda pipeline: pipeline.name)
-    return pipelines
-
-
-@callback
-def async_pipeline_supports_live(hass: HomeAssistant, pipeline_id: str | None) -> bool:
-    """Return whether the runs of the pipeline are live sessions.
-
-    Only the pipeline of a live conversation entity has live sessions, and it
-    has no other runs. None is the preferred pipeline, which is a stored
-    pipeline.
-    """
-    return (
-        pipeline_id is not None
-        and pipeline_id.startswith(f"{live_conversation.DOMAIN}.")
-        and live_conversation.async_get_live_conversation_entity(hass, pipeline_id)
-        is not None
-    )
 
 
 class _PipelineUpdates(TypedDict, total=False):
@@ -518,13 +456,6 @@ class PipelineStorageCollectionWebsocket(
             )
             return
 
-        if async_pipeline_supports_live(hass, item_id):
-            connection.send_result(
-                msg["id"],
-                _async_get_pipeline_from_live_conversation_entity(hass, item_id),
-            )
-            return
-
         if item_id not in self.storage_collection.data:
             connection.send_error(
                 msg["id"],
@@ -541,16 +472,13 @@ class PipelineStorageCollectionWebsocket(
         self, hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict
     ) -> None:
         """List items."""
-        live_pipelines = async_get_live_conversation_entity_pipelines(hass)
         connection.send_result(
             msg["id"],
             {
                 "pipelines": [
                     *async_get_pipelines(hass),
                     *async_get_conversation_entity_pipelines(hass),
-                    *live_pipelines,
                 ],
-                "live_pipelines": [pipeline.id for pipeline in live_pipelines],
                 "preferred_pipeline": (
                     self.storage_collection.async_get_preferred_item()
                 ),

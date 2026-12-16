@@ -1,29 +1,47 @@
-"""Assist pipeline processor for live sessions with a live conversation entity."""
+"""Live sessions of a live conversation entity with a satellite or an app."""
 
 import asyncio
 from collections.abc import AsyncGenerator, AsyncIterable, Callable
 from contextlib import aclosing, suppress
+from dataclasses import dataclass
 import logging
-from typing import TYPE_CHECKING
+from pathlib import Path
+from queue import Queue
+from threading import Thread
+import time
+from typing import TYPE_CHECKING, Any
 
 from homeassistant.components import conversation, live_conversation, tts
-from homeassistant.core import callback
+from homeassistant.core import Context, HomeAssistant, callback
 from homeassistant.helpers import chat_session
+from homeassistant.util import ulid as ulid_util
+from homeassistant.util.limited_size_dict import LimitedSizeDict
 
 from .agent_pipeline import _async_stream_until_stopped
 from .audio_enhancer import EnhancedAudioChunk
-from .audio_input import AudioInput, validate_audio_input
-from .const import MS_PER_CHUNK, SAMPLE_CHANNELS, SAMPLE_RATE, SAMPLE_WIDTH
-from .controller import PipelineController
-from .conversation_helpers import convert_intent_errors, intent_input_language
-from .error import PipelineRunValidationError
+from .audio_input import AudioInput
+from .const import (
+    CONF_DEBUG_RECORDING_DIR,
+    DATA_CONFIG,
+    DATA_LAST_WAKE_UP,
+    MS_PER_CHUNK,
+    SAMPLE_CHANNELS,
+    SAMPLE_RATE,
+    SAMPLE_WIDTH,
+    WAKE_WORD_COOLDOWN,
+)
+from .conversation_helpers import convert_intent_errors
+from .error import DuplicateWakeUpDetectedError, PipelineError
 from .live_audio import LiveAudioStream
-from .models import PipelineEvent, PipelineEventType, PipelineStage
-from .pipeline import async_pipeline_supports_live
-from .response_audio import tts_options
-
-if TYPE_CHECKING:
-    from .run import PipelineInput
+from .models import (
+    AudioSettings,
+    PipelineEvent,
+    PipelineEventCallback,
+    PipelineEventType,
+    PipelineStage,
+)
+from .run import STORED_PIPELINE_RUNS, _pipeline_debug_recording_thread_proc
+from .runtime import KEY_ASSIST_PIPELINE, PipelineRunDebug
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -181,23 +199,84 @@ class _PacedAudioOutput:
                 next_chunk_at = loop.time() - _OUTPUT_LOOKAHEAD
 
 
-class _LiveSessionProcessor:
-    """Process a run that is one live session with a live conversation entity.
+@callback
+def async_is_live_conversation_entity(
+    hass: HomeAssistant, assistant_id: str | None
+) -> bool:
+    """Return whether the ID of an assistant is a live conversation entity.
+
+    An assistant is a pipeline or a live conversation entity. None is the
+    preferred pipeline.
+    """
+    return (
+        assistant_id is not None
+        and assistant_id.startswith(f"{live_conversation.DOMAIN}.")
+        and live_conversation.async_get_live_conversation_entity(hass, assistant_id)
+        is not None
+    )
+
+
+@dataclass(frozen=True)
+class _LiveAudioRequest:
+    """The audio of the user, as the audio input reads it."""
+
+    stt_stream: AsyncIterable[bytes]
+    wake_word_phrase: str | None
+    wake_word_audio_ms: int | None
+
+
+class LiveRun:
+    """One live session of a live conversation entity with a satellite or an app.
 
     The audio of the user and the audio of the entity stay open until the
-    entity hangs up or the user closes the connection.
+    entity hangs up or the user closes the connection. The run has no pipeline
+    and no stages.
     """
 
+    # The audio of the user starts after the wake word
+    start_stage = PipelineStage.STT
+
     def __init__(
-        self, host: PipelineController, start_message: str | None, single_command: bool
+        self,
+        hass: HomeAssistant,
+        *,
+        context: Context,
+        entity_id: str,
+        event_callback: PipelineEventCallback,
+        start_message: str | None = None,
+        single_command: bool = False,
+        extra_system_prompt: str | None = None,
+        audio_output_options: dict[str, Any] | None = None,
+        audio_settings: AudioSettings | None = None,
+        runner_data: Any | None = None,
+        device_id: str | None = None,
+        satellite_id: str | None = None,
     ) -> None:
-        """Initialize the processor."""
-        self.host = host
+        """Initialize the run.
+
+        The live conversation entity says start_message first. With
+        single_command, the session is for one command of the user.
+        """
+        self.hass = hass
+        self.context = context
+        self.entity_id = entity_id
+        self.audio_settings = audio_settings or AudioSettings()
+        self.device_id = device_id
+        self.satellite_id = satellite_id
+        self.id = ulid_util.ulid_now()
+        self.wake_word_verification: str | None = None
+        self._event_callback = event_callback
         self._start_message = start_message
         self._single_command = single_command
-        self.response_audio: LiveAudioStream | None = None
-        self._agent_id: str | None = None
-        self._audio_input = AudioInput(host, find_command_end=False, score_speech=True)
+        self._extra_system_prompt = extra_system_prompt
+        self._audio_output_options = audio_output_options or {}
+        self._runner_data = runner_data
+        self._debug = PipelineRunDebug()
+        self._debug_recording_thread: Thread | None = None
+        self._debug_recording_queue: Queue[str | bytes | None] | None = None
+        self._end_reason: str | None = None
+        self._audio_input = AudioInput(self, find_command_end=False, score_speech=True)
+        self._response_audio: LiveAudioStream | None = None
         self._output: _PacedAudioOutput | None = None
         self._hung_up = asyncio.Event()
         # The entity hung up, and the user can still speak
@@ -215,76 +294,166 @@ class _LiveSessionProcessor:
         self._user_spoke = False
         self._close_timeout: asyncio.Timeout | None = None
 
-    @property
-    def supports_streaming_response(self) -> bool | None:
-        """Return whether response audio can be streamed."""
-        return True
+    @callback
+    def process_event(self, event: PipelineEvent) -> None:
+        """Send an event to the listener and keep it for the debug view."""
+        self._event_callback(event)
+        self._debug.events.append(event)
 
     @callback
-    def invalidate(self) -> None:
-        """Invalidate this processor's active input."""
-
-    @callback
-    def cleanup(self) -> None:
-        """Clean up resources when a run stops early."""
-        if self._output is not None:
-            self._output.async_finish()
-        if self.response_audio is not None:
-            self.response_audio.delete()
-            self.response_audio = None
-
-    async def async_validate(self, request: PipelineInput) -> None:
-        """Validate the run input and prepare the audio output."""
+    def accept_wake_word(self, wake_word_phrase: str) -> None:
+        """Apply the duplicate wake-up policy of Home Assistant."""
+        last_wake_up = self.hass.data[DATA_LAST_WAKE_UP].get(wake_word_phrase)
         if (
-            self.host.start_stage != PipelineStage.STT
-            or self.host.end_stage != PipelineStage.TTS
+            last_wake_up is not None
+            and (time.monotonic() - last_wake_up) < WAKE_WORD_COOLDOWN
         ):
-            raise PipelineRunValidationError(
-                "a live session starts with speech-to-text and ends with text-to-speech"
-            )
-        pipeline_id = self.host.pipeline.id
-        if not async_pipeline_supports_live(self.host.hass, pipeline_id):
-            raise PipelineRunValidationError(
-                "the pipeline does not support live sessions"
-            )
-        # The ID of the pipeline of a live conversation entity is the entity ID
-        self._agent_id = pipeline_id
-        validate_audio_input(request)
+            _LOGGER.debug("Duplicate wake-up detected for %s", wake_word_phrase)
+            raise DuplicateWakeUpDetectedError(wake_word_phrase)
+        self.hass.data[DATA_LAST_WAKE_UP][wake_word_phrase] = time.monotonic()
 
-        self.response_audio = LiveAudioStream(
-            self.host.hass, tts_options(self.host, None)
+    @callback
+    def capture_audio(self, audio_bytes: bytes | None) -> None:
+        """Give an audio chunk to the debug recording and the device capture."""
+        if self._debug_recording_queue is not None:
+            self._debug_recording_queue.put_nowait(audio_bytes)
+
+        if self.device_id is None:
+            return
+        audio_queue = self.hass.data[KEY_ASSIST_PIPELINE].device_audio_queues.get(
+            self.device_id
         )
-
-    async def async_execute(self, request: PipelineInput) -> None:
-        """Hold the session."""
+        if audio_queue is None:
+            return
         try:
-            await self._async_hold_session(request)
-        finally:
-            _LOGGER.debug("The live session ended, reason: %s", self.host.end_reason)
-            self.cleanup()
-            await self._audio_input.async_close_run()
+            audio_queue.queue.put_nowait(audio_bytes)
+        except asyncio.QueueFull:
+            audio_queue.overflow = True
+            _LOGGER.warning("Audio queue full for device %s", self.device_id)
 
-    async def _async_hold_session(self, request: PipelineInput) -> None:
+    @callback
+    def start_debug_recording(self, name: str) -> None:
+        """Start a new debug WAV file if recording is active."""
+        if self._debug_recording_queue is not None:
+            self._debug_recording_queue.put_nowait(name)
+
+    async def async_run(
+        self,
+        audio_stream: AsyncIterable[bytes],
+        *,
+        conversation_id: str | None = None,
+        wake_word_phrase: str | None = None,
+        wake_word_audio_ms: int | None = None,
+    ) -> None:
+        """Hold the session and send its events. Return when the session is over.
+
+        audio_stream is 16 kHz, 16-bit, mono PCM audio. With wake_word_audio_ms,
+        it starts with the audio of wake_word_phrase.
+        """
+        request = _LiveAudioRequest(audio_stream, wake_word_phrase, wake_word_audio_ms)
+        self._response_audio = LiveAudioStream(self.hass, self._audio_output_options)
+        try:
+            try:
+                # The session checks the owner with the context of the user
+                with chat_session.async_get_chat_session(
+                    self.hass, conversation_id, context=None
+                ) as session:
+                    self._start(session.conversation_id)
+                    await self._async_hold_session(request, session.conversation_id)
+            finally:
+                _LOGGER.debug("The live session ended, reason: %s", self._end_reason)
+                if self._output is not None:
+                    self._output.async_finish()
+                self._response_audio.delete()
+                await self._audio_input.async_close_run()
+        except PipelineError as err:
+            self.process_event(
+                PipelineEvent(
+                    PipelineEventType.ERROR,
+                    {"code": err.code, "message": err.message},
+                )
+            )
+        finally:
+            await self._async_end()
+
+    def _start(self, conversation_id: str) -> None:
+        """Start the debug data and send the run-start event."""
+        if TYPE_CHECKING:
+            assert self._response_audio is not None
+        pipeline_debug = self.hass.data[KEY_ASSIST_PIPELINE].pipeline_debug
+        if self.entity_id not in pipeline_debug:
+            pipeline_debug[self.entity_id] = LimitedSizeDict(
+                size_limit=STORED_PIPELINE_RUNS
+            )
+        pipeline_debug[self.entity_id][self.id] = self._debug
+
+        if debug_recording_dir := self.hass.data[DATA_CONFIG].get(
+            CONF_DEBUG_RECORDING_DIR
+        ):
+            self._debug_recording_queue = Queue()
+            self._debug_recording_thread = Thread(
+                target=_pipeline_debug_recording_thread_proc,
+                args=(
+                    Path(debug_recording_dir, self.device_id or "", self.entity_id)
+                    / str(time.monotonic_ns()),
+                    self._debug_recording_queue,
+                ),
+                daemon=True,
+            )
+            self._debug_recording_thread.start()
+
+        data: dict[str, Any] = {
+            "entity_id": self.entity_id,
+            "conversation_id": conversation_id,
+            "live": True,
+            "tts_output": {
+                "token": self._response_audio.token,
+                "url": self._response_audio.url,
+                "mime_type": self._response_audio.content_type,
+                "stream_response": True,
+            },
+        }
+        if self.satellite_id is not None:
+            data["satellite_id"] = self.satellite_id
+        if self._runner_data is not None:
+            data["runner_data"] = self._runner_data
+        self.process_event(PipelineEvent(PipelineEventType.RUN_START, data))
+
+    async def _async_end(self) -> None:
+        """Stop the debug recording and send the run-end event."""
+        self.capture_audio(None)
+        if self._debug_recording_thread is not None:
+            await self.hass.async_add_executor_job(self._debug_recording_thread.join)
+            self._debug_recording_queue = None
+            self._debug_recording_thread = None
+        data: dict[str, Any] = {}
+        if self.wake_word_verification is not None:
+            data["wake_word_verification"] = self.wake_word_verification
+        if self._end_reason is not None:
+            data["reason"] = self._end_reason
+        self.process_event(PipelineEvent(PipelineEventType.RUN_END, data or None))
+
+    async def _async_hold_session(
+        self, request: _LiveAudioRequest, conversation_id: str
+    ) -> None:
         """Hold the session until the entity hangs up or the user closes it."""
         if TYPE_CHECKING:
-            assert self.response_audio is not None
-            assert self._agent_id is not None
+            assert self._response_audio is not None
 
         audio_stream = await self._audio_input.async_open(request)
         if audio_stream is None:
             # The wake word that starts the audio was refused
-            self.cleanup()
             return
 
-        self.host.start_debug_recording(f"01_live_input-{self._agent_id}")
-        self._output = _PacedAudioOutput(self.response_audio, self._async_hang_up)
+        self.start_debug_recording(f"01_live_input-{self.entity_id}")
+        self._output = _PacedAudioOutput(self._response_audio, self._async_hang_up)
         session = live_conversation.LiveSession(
-            context=self.host.context,
-            conversation_id=request.session.conversation_id,
-            device_id=self.host.device_id,
-            satellite_id=self.host.satellite_id,
-            language=intent_input_language(self.host.pipeline),
-            agent_id=self._agent_id,
+            context=self.context,
+            conversation_id=conversation_id,
+            device_id=self.device_id,
+            satellite_id=self.satellite_id,
+            language=self.hass.config.language,
+            agent_id=self.entity_id,
             input_format=tts.PcmFormat(
                 sample_rate=SAMPLE_RATE,
                 sample_width=SAMPLE_WIDTH,
@@ -293,7 +462,7 @@ class _LiveSessionProcessor:
             audio_input=self._async_input_audio(audio_stream),
             audio_output=self._output,
             start_message=self._start_message,
-            extra_system_prompt=request.conversation_extra_system_prompt,
+            extra_system_prompt=self._extra_system_prompt,
             system_messages=self._async_system_messages(),
         )
 
@@ -302,21 +471,19 @@ class _LiveSessionProcessor:
             chat_log: conversation.ChatLog, delta: dict
         ) -> None:
             """Forward a chat log delta."""
-            self.host.process_event(
+            self.process_event(
                 PipelineEvent(PipelineEventType.CHAT_LOG_DELTA, {"delta": delta})
             )
 
-        self.host.end_reason = END_REASON_CLOSED
+        self._end_reason = END_REASON_CLOSED
         try:
             with (
                 convert_intent_errors(),
                 chat_session.async_get_chat_session(
-                    self.host.hass,
-                    request.session.conversation_id,
-                    context=self.host.context,
+                    self.hass, conversation_id, context=self.context
                 ) as conversation_session,
                 conversation.async_get_chat_log(
-                    self.host.hass,
+                    self.hass,
                     conversation_session,
                     chat_log_delta_listener=chat_log_delta_listener,
                 ) as chat_log,
@@ -325,21 +492,21 @@ class _LiveSessionProcessor:
                 try:
                     async with asyncio.timeout(None) as close_timeout:
                         self._close_timeout = close_timeout
-                        await live_conversation.async_converse(self.host.hass, session)
+                        await live_conversation.async_converse(self.hass, session)
                 except TimeoutError:
                     if not close_timeout.expired():
                         raise
                     _LOGGER.debug(
                         "Live conversation entity %s did not return after the user "
                         "closed the live session",
-                        self._agent_id,
+                        self.entity_id,
                     )
                 if self._listening_message_sent and not self._user_spoke:
                     # An entity that finds its answer to the listening message
                     # in the chat log does not answer the next one
                     del chat_log.content[content_count:]
         except Exception:
-            self.host.end_reason = END_REASON_ERROR
+            self._end_reason = END_REASON_ERROR
             raise
 
         if self._user_closed:
@@ -347,7 +514,7 @@ class _LiveSessionProcessor:
         # The run ends after the last speech was sent
         await self._output.async_drain()
         if self._hung_up.is_set():
-            self.host.end_reason = END_REASON_HANG_UP
+            self._end_reason = END_REASON_HANG_UP
 
     async def _async_input_audio(
         self, audio_stream: AsyncIterable[EnhancedAudioChunk]
@@ -357,11 +524,11 @@ class _LiveSessionProcessor:
             _async_stream_until_stopped(audio_stream, self._hung_up)
         ) as stream:
             async for chunk in stream:
-                self.host.capture_audio(chunk.audio)
+                self.capture_audio(chunk.audio)
                 yield chunk.audio
                 if self._async_silence_limit_reached(chunk):
                     _LOGGER.debug("Ending the live session after silence")
-                    self.host.end_reason = END_REASON_SILENCE
+                    self._end_reason = END_REASON_SILENCE
                     break
         self._system_messages.put_nowait(None)
         if self._hung_up.is_set():
