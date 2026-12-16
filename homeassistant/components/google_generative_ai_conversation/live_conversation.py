@@ -34,7 +34,7 @@ from homeassistant.util.ulid import ulid_now
 
 from . import GoogleGenerativeAIConfigEntry
 from .const import CONF_VOICE, DOMAIN, LIVE_MODEL, LOGGER, TIMEOUT_MILLIS
-from .conversation import LIVE_OUTPUT_FORMAT, MS_PER_AUDIO_CHUNK, _history_turns
+from .conversation import LIVE_OUTPUT_FORMAT, MS_PER_AUDIO_CHUNK
 from .entity import (
     ERROR_GETTING_RESPONSE,
     GoogleGenerativeAILLMBaseEntity,
@@ -51,9 +51,9 @@ LIVE_START_MESSAGE_PROMPT = (
 # Input that gives the model a system message of the session
 LIVE_SYSTEM_MESSAGE_PROMPT = "Notice, not said by the user: {message}"
 
-# Turn of the model after the chat log of earlier sessions. Without it, the model
-# acts again on the last request of the user, for example a request to hang up.
-LIVE_HISTORY_END = "(The session ended.)"
+# Start of the chat log of earlier sessions in the system prompt. The model
+# sometimes answers its first input without audio when it gets them as turns.
+LIVE_HISTORY_PROMPT = "This is the conversation with the user in earlier sessions:"
 
 # Seconds of soft noise that a live session sends before the audio of the user.
 # Without it, the model does not find speech that is in the audio from its start,
@@ -154,7 +154,9 @@ class GoogleGenerativeAILiveSessionEntity(
             ),
         )
         if isinstance(prompt := chat_log.content[0], conversation.SystemContent):
-            config.system_instruction = prompt.content
+            config.system_instruction = prompt.content + _history_prompt(
+                chat_log.content[1:]
+            )
         if chat_log.llm_api:
             config.tools = [
                 _format_tool(tool, chat_log.llm_api.custom_serializer)
@@ -191,11 +193,6 @@ class _LiveSession:
 
     async def async_run(self, connection: AsyncSession) -> None:
         """Hold the session until the input ends and the model is done."""
-        if history := _history_turns(self._chat_log.content[1:]):
-            history.append(
-                Content(role="model", parts=[Part.from_text(text=LIVE_HISTORY_END)])
-            )
-            await connection.send_client_content(turns=history, turn_complete=False)
         self._session.audio_output.async_start(LIVE_OUTPUT_FORMAT)
         if start_message := self._session.start_message:
             # The model only speaks after input
@@ -431,6 +428,18 @@ async def _async_one_delta(
     """Yield one assistant message as chat log deltas."""
     yield {"role": "assistant"}
     yield delta
+
+
+def _history_prompt(contents: list[conversation.Content]) -> str:
+    """Return the chat log of earlier sessions as text for the system prompt."""
+    lines = [
+        f"{'User' if content.role == 'user' else 'Assistant'}: {content.content}"
+        for content in contents
+        if content.role in ("user", "assistant") and content.content
+    ]
+    if not lines:
+        return ""
+    return "\n".join(("", LIVE_HISTORY_PROMPT, *lines))
 
 
 def _lead_in_noise(pcm_format: tts.PcmFormat) -> bytes:
