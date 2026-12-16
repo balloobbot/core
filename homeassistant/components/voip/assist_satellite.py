@@ -22,7 +22,7 @@ from homeassistant.components.assist_pipeline import (
     PipelineEvent,
     PipelineEventType,
     async_get_live_audio_stream,
-    async_pipeline_supports_live,
+    async_is_live_conversation_entity,
 )
 from homeassistant.components.assist_satellite import (
     AssistSatelliteAnnouncement,
@@ -476,7 +476,7 @@ class VoipAssistSatellite(VoIPEntity, AssistSatelliteEntity, RtpDatagramProtocol
 
     async def _run_pipeline(self) -> None:
         """Run a pipeline for the call."""
-        if async_pipeline_supports_live(self.hass, self._resolve_pipeline()):
+        if async_is_live_conversation_entity(self.hass, self._resolve_pipeline()):
             await self._run_live_session()
         else:
             await self._run_command_pipeline()
@@ -501,11 +501,10 @@ class VoipAssistSatellite(VoIPEntity, AssistSatelliteEntity, RtpDatagramProtocol
             try:
                 # The live conversation entity speaks first, in place of the
                 # listening tone
-                await self.async_accept_pipeline_from_satellite(
-                    audio_stream=audio_stream(),
+                await self.async_accept_live_session_from_satellite(
+                    audio_stream(),
+                    start_message=start_message,
                     context=Context(user_id=self.config_entry.data["user"]),
-                    live=True,
-                    live_start_message=start_message,
                 )
             finally:
                 self._live_session_open = False

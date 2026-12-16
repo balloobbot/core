@@ -21,8 +21,9 @@ from homeassistant.components.assist_pipeline import (
     PipelineStage,
     async_get_pipeline,
     async_get_selected_pipeline_id,
+    async_is_live_conversation_entity,
+    async_live_session_from_audio_stream,
     async_pipeline_from_audio_stream,
-    async_pipeline_supports_live,
     vad,
 )
 from homeassistant.components.media_player import async_process_play_media_url
@@ -293,9 +294,9 @@ class AssistSatelliteEntity(entity.Entity):
         If preannounce_media_id is provided, it overrides the default sound.
 
         Calls async_start_conversation. A satellite that starts live sessions
-        gets a call to async_start_live_session when the pipeline supports them
-        and no media is given. The live conversation entity then says the
-        message.
+        gets a call to async_start_live_session when a live conversation entity
+        is selected and no media is given. The live conversation entity then
+        says the message.
         """
         # A busy satellite keeps its pipeline, which can hold the answer to a question
         if self._is_announcing:
@@ -303,18 +304,19 @@ class AssistSatelliteEntity(entity.Entity):
 
         await self._cancel_running_pipeline()
 
-        # The Home Assistant built-in agent doesn't support conversations.
-        pipeline = async_get_pipeline(self.hass, self._resolve_pipeline())
-        if pipeline.conversation_engine == conversation.HOME_ASSISTANT_AGENT:
-            raise ServiceValidationError(
-                translation_domain=DOMAIN,
-                translation_key="builtin_agent_start_conversation_not_supported",
-            )
+        starts_live_session = self._async_starts_live_session()
+        if not starts_live_session:
+            # The Home Assistant built-in agent doesn't support conversations.
+            pipeline = async_get_pipeline(self.hass, self._resolve_pipeline())
+            if pipeline.conversation_engine == conversation.HOME_ASSISTANT_AGENT:
+                raise ServiceValidationError(
+                    translation_domain=DOMAIN,
+                    translation_key="builtin_agent_start_conversation_not_supported",
+                )
 
         if start_message is None:
             start_message = ""
 
-        starts_live_session = self._async_starts_live_session()
         announcement: AssistSatelliteAnnouncement | None = None
         # In a live session, the live conversation entity says the start message
         if start_media_id or not starts_live_session:
@@ -382,10 +384,10 @@ class AssistSatelliteEntity(entity.Entity):
     def _async_starts_live_session(self) -> bool:
         """Return whether the satellite starts a conversation as a live session.
 
-        Raise if the pipeline only supports live sessions and the satellite
-        does not support them.
+        Raise if a live conversation entity is selected and the satellite does
+        not support live sessions.
         """
-        if not async_pipeline_supports_live(self.hass, self._resolve_pipeline()):
+        if not async_is_live_conversation_entity(self.hass, self._resolve_pipeline()):
             return False
         if not (
             (self.supported_features or 0) & AssistSatelliteEntityFeature.LIVE_SESSION
@@ -416,9 +418,9 @@ class AssistSatelliteEntity(entity.Entity):
         If preannounce_media_id is provided, it overrides the default sound.
 
         Calls async_start_conversation. A satellite that starts live sessions
-        gets a call to async_start_live_session when the pipeline supports them
-        and no media is given. The live conversation entity then says the
-        message.
+        gets a call to async_start_live_session when a live conversation entity
+        is selected and no media is given. The live conversation entity then
+        says the message.
         """
         # A busy satellite keeps its pipeline, which can hold the answer to a question
         if self._is_announcing:
@@ -543,14 +545,8 @@ class AssistSatelliteEntity(entity.Entity):
         context: Context | None = None,
         audio_settings: AudioSettings | None = None,
         wake_word_audio_ms: int | None = None,
-        live: bool = False,
-        live_start_message: str | None = None,
     ) -> None:
         """Triggers an Assist pipeline in Home Assistant from a satellite.
-
-        A live run is one session: audio_stream and the response audio stay
-        open until the live conversation entity hangs up or the stream ends.
-        With live_start_message, the entity says that message first.
 
         silence_seconds in audio_settings is always taken from the satellite's
         VAD sensitivity.
@@ -589,11 +585,8 @@ class AssistSatelliteEntity(entity.Entity):
             self._internal_on_pipeline_event(PipelineEvent(PipelineEventType.RUN_END))
             return
 
-        if (
-            (self._ask_question_future is not None)
-            and (start_stage == PipelineStage.STT)
-            # A live session gives the answer in its chat log
-            and not live
+        if (self._ask_question_future is not None) and (
+            start_stage == PipelineStage.STT
         ):
             end_stage = PipelineStage.STT
 
@@ -645,10 +638,84 @@ class AssistSatelliteEntity(entity.Entity):
                         start_stage=start_stage,
                         end_stage=end_stage,
                         conversation_extra_system_prompt=extra_system_prompt,
-                        live=live,
-                        live_start_message=live_start_message,
                     ),
                     f"{self.entity_id}_pipeline",
+                )
+            )
+
+            try:
+                await self._pipeline_task
+            finally:
+                self._pipeline_task = None
+
+    async def async_accept_live_session_from_satellite(
+        self,
+        audio_stream: AsyncIterable[bytes],
+        *,
+        start_message: str | None = None,
+        wake_word_phrase: str | None = None,
+        wake_word_audio_ms: int | None = None,
+        context: Context | None = None,
+        audio_settings: AudioSettings | None = None,
+    ) -> None:
+        """Start a live session with the selected live conversation entity.
+
+        audio_stream and the response audio stay open until the live
+        conversation entity hangs up or the stream ends. The entity says
+        start_message first.
+        """
+        if self._wake_word_intercept_future:
+            # The wake word goes to the one who waits for it, and no session starts
+            await self.async_accept_pipeline_from_satellite(
+                audio_stream, wake_word_phrase=wake_word_phrase
+            )
+            return
+
+        await self._cancel_running_pipeline()
+
+        # Consume system prompt in first session
+        extra_system_prompt = self._extra_system_prompt
+        self._extra_system_prompt = None
+
+        entity_id = self._resolve_pipeline()
+        assert entity_id is not None
+        device_id = self.registry_entry.device_id if self.registry_entry else None
+
+        context = context or Context()
+        self.async_set_context(context)
+
+        self._run_has_tts = False
+        self._run_streams_tts = False
+
+        assert self.platform.config_entry is not None
+
+        # The session checks the owner with the context of the user.
+        with chat_session.async_get_chat_session(
+            self.hass, self._conversation_id, context=None
+        ) as session:
+            # Store the conversation ID. If it is no longer valid,
+            # get_chat_session will reset it
+            self._conversation_id = session.conversation_id
+            self._pipeline_task = (
+                self.platform.config_entry.async_create_background_task(
+                    self.hass,
+                    async_live_session_from_audio_stream(
+                        self.hass,
+                        context=context,
+                        event_callback=self._internal_on_pipeline_event,
+                        audio_stream=audio_stream,
+                        entity_id=entity_id,
+                        wake_word_phrase=wake_word_phrase,
+                        wake_word_audio_ms=wake_word_audio_ms,
+                        conversation_id=session.conversation_id,
+                        start_message=start_message,
+                        extra_system_prompt=extra_system_prompt,
+                        audio_output_options=self.tts_options,
+                        audio_settings=audio_settings,
+                        device_id=device_id,
+                        satellite_id=self.entity_id,
+                    ),
+                    f"{self.entity_id}_live_session",
                 )
             )
 
@@ -785,6 +852,9 @@ class AssistSatelliteEntity(entity.Entity):
             media_id_source = "tts"
             # Synthesize audio and get URL
             pipeline_id = self._resolve_pipeline()
+            if async_is_live_conversation_entity(self.hass, pipeline_id):
+                # A live conversation entity has no text-to-speech engine
+                pipeline_id = None
             pipeline = async_get_pipeline(self.hass, pipeline_id)
 
             engine = tts.async_resolve_engine(self.hass, pipeline.tts_engine)
