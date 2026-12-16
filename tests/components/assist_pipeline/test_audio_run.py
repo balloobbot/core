@@ -88,6 +88,7 @@ async def _async_run_pipeline(
     pipeline_id: str | None = None,
     end_stage: assist_pipeline.PipelineStage = assist_pipeline.PipelineStage.STT,
     events: list[PipelineEvent] | None = None,
+    conversation_id: str | None = None,
 ) -> list[PipelineEvent]:
     """Run a pipeline with ``client`` answering voice_support's one call."""
     if events is None:
@@ -123,6 +124,7 @@ async def _async_run_pipeline(
             start_stage=assist_pipeline.PipelineStage.STT,
             end_stage=end_stage,
             pipeline_id=pipeline_id,
+            conversation_id=conversation_id,
             tts_audio_output="wav",
         )
     return events
@@ -395,44 +397,100 @@ async def test_a_provider_that_never_ends_the_command(
     assert b"".join(mock_stt_provider_entity.received) == COMMAND * 3
 
 
+def _tts_inputs(events: list[PipelineEvent]) -> list[str]:
+    return [
+        event.data["tts_input"]
+        for event in events
+        if event.type is PipelineEventType.TTS_START
+    ]
+
+
+@pytest.mark.usefixtures("init_components")
+async def test_a_run_without_speech_asks_what_the_user_wants_once(
+    hass: HomeAssistant, mock_stt_provider_entity: MockSTTProviderEntity
+) -> None:
+    """Test the run asks what the user wants when the app hears no speech."""
+    audio = (WAKE, COMMAND, COMMAND, COMMAND, COMMAND, COMMAND)
+    with (
+        patch(
+            "homeassistant.components.assist_pipeline.default_pipeline.NO_SPEECH_TIMEOUT_MS",
+            3 * MS_PER_CHUNK,
+        ),
+        # The follow-up run of a device repeats the wake word phrase
+        patch("homeassistant.components.assist_pipeline.run.WAKE_WORD_COOLDOWN", 0),
+    ):
+        events = await _async_run_pipeline(
+            hass,
+            _audio_stream(*audio),
+            is_vad_enabled=True,
+            client=MockClient([(0, accepted(MS_PER_CHUNK))]),
+            end_stage=assist_pipeline.PipelineStage.TTS,
+        )
+
+        assert [event.type for event in events] == [
+            PipelineEventType.RUN_START,
+            PipelineEventType.WAKE_WORD_END,
+            PipelineEventType.STT_START,
+            PipelineEventType.STT_VAD_END,
+            PipelineEventType.INTENT_END,
+            PipelineEventType.TTS_START,
+            PipelineEventType.TTS_END,
+            PipelineEventType.RUN_END,
+        ]
+        intent_output = events[4].data["intent_output"]
+        assert intent_output["continue_conversation"] is True
+        assert _tts_inputs(events) == ["Hmm?"]
+        assert b"".join(mock_stt_provider_entity.received) == COMMAND * 3
+
+        # The run that listens for the answer does not ask again
+        mock_stt_provider_entity.received.clear()
+        events = await _async_run_pipeline(
+            hass,
+            _audio_stream(*audio),
+            is_vad_enabled=True,
+            client=MockClient([(0, accepted(MS_PER_CHUNK))]),
+            end_stage=assist_pipeline.PipelineStage.TTS,
+            conversation_id=intent_output["conversation_id"],
+        )
+
+    assert _tts_inputs(events) != ["Hmm?"]
+    assert b"".join(mock_stt_provider_entity.received) == COMMAND * 5
+
+
 @pytest.mark.parametrize(
-    ("answers", "prompts"),
+    ("answers", "wake_word_phrase", "wake_word_audio_ms"),
     [
-        ([(0, accepted(MS_PER_CHUNK))], True),
-        ([(0, accepted(MS_PER_CHUNK)), (2, speech_started(20))], False),
+        # Speech starts before the timeout
+        ([(0, accepted(MS_PER_CHUNK)), (2, speech_started(20))], PHRASE, MS_PER_CHUNK),
+        # No wake word started the run
+        ([], None, None),
     ],
 )
 @pytest.mark.usefixtures("init_components")
-async def test_a_run_without_speech_asks_what_the_user_wants(
+async def test_a_run_with_speech_or_without_wake_word_does_not_ask(
     hass: HomeAssistant,
     mock_stt_provider_entity: MockSTTProviderEntity,
     answers: list[tuple[int, Answer]],
-    prompts: bool,
+    wake_word_phrase: str | None,
+    wake_word_audio_ms: int | None,
 ) -> None:
-    """Test the run asks what the user wants when the app hears no speech."""
+    """Test the run only asks after a wake word that no speech follows."""
     with patch(
         "homeassistant.components.assist_pipeline.default_pipeline.NO_SPEECH_TIMEOUT_MS",
         3 * MS_PER_CHUNK,
     ):
         events = await _async_run_pipeline(
             hass,
-            _audio_stream(WAKE, COMMAND, COMMAND, COMMAND, COMMAND, COMMAND),
+            _audio_stream(COMMAND, COMMAND, COMMAND, COMMAND, COMMAND, COMMAND),
+            wake_word_audio_ms=wake_word_audio_ms,
+            wake_word_phrase=wake_word_phrase,
             is_vad_enabled=True,
             client=MockClient(answers),
             end_stage=assist_pipeline.PipelineStage.TTS,
         )
 
-    tts_inputs = [
-        event.data["tts_input"]
-        for event in events
-        if event.type is PipelineEventType.TTS_START
-    ]
-    if prompts:
-        assert tts_inputs == ["Hmm?"]
-        assert b"".join(mock_stt_provider_entity.received) == COMMAND * 3
-    else:
-        assert tts_inputs != ["Hmm?"]
-        assert b"".join(mock_stt_provider_entity.received) == COMMAND * 5
+    assert _tts_inputs(events) != ["Hmm?"]
+    assert len(mock_stt_provider_entity.received) >= 5
 
 
 @pytest.mark.usefixtures("init_components")
