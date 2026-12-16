@@ -98,7 +98,6 @@ class _DefaultPipelineProcessor:
     _invalidated: bool = field(init=False, default=False)
     _stt_last_timestamp_ms: int | None = field(init=False, default=None)
     _sent_stt_vad_end: bool = field(init=False, default=False)
-    _no_speech: bool = field(init=False, default=False)
     intent_agent: conversation.AgentInfo | None = field(init=False, default=None)
 
     def __post_init__(self) -> None:
@@ -345,8 +344,8 @@ class _DefaultPipelineProcessor:
     ) -> str | None:
         """Run speech-to-text portion of pipeline.
 
-        Returns the spoken text, or None if the audio run heard no speech
-        start within no_speech_timeout_ms.
+        Returns the spoken text. With no_speech_timeout_ms, returns None if
+        the audio run heard no speech start in that time, or in the command.
         """
         # Create a background task to prepare the conversation agents
         if self.intent_agent:
@@ -408,16 +407,30 @@ class _DefaultPipelineProcessor:
                 if isinstance(self.stt_provider, stt.Provider)
                 else self.stt_provider.internal_async_process_audio_stream
             )
-            result = await process_audio_stream(
-                metadata,
-                self._speech_to_text_stream(
-                    audio_stream=stream,
-                    stt_vad=stt_vad,
-                    run=run,
-                    command_timeout_ms=command_timeout_ms,
-                    no_speech_timeout_ms=no_speech_timeout_ms,
+            no_speech: asyncio.Future[None] = self.host.hass.loop.create_future()
+            stt_task = self.host.hass.async_create_background_task(
+                process_audio_stream(
+                    metadata,
+                    self._speech_to_text_stream(
+                        audio_stream=stream,
+                        stt_vad=stt_vad,
+                        run=run,
+                        command_timeout_ms=command_timeout_ms,
+                        no_speech_timeout_ms=no_speech_timeout_ms,
+                        no_speech=no_speech,
+                    ),
                 ),
+                "assist_pipeline speech-to-text",
             )
+            try:
+                await asyncio.wait(
+                    (stt_task, no_speech), return_when=asyncio.FIRST_COMPLETED
+                )
+                # Audio without speech is not a command, so the engine does
+                # not need to finish it
+                result = None if no_speech.done() else stt_task.result()
+            finally:
+                stt_task.cancel()
         except hass_nabucasa.auth.Unauthenticated as src_error:
             raise SpeechToTextError(
                 code="cloud-auth-failed",
@@ -432,10 +445,6 @@ class _DefaultPipelineProcessor:
 
         _LOGGER.debug("speech-to-text result %s", result)
 
-        if self._no_speech:
-            # The engine heard audio without speech. Its result is not a command.
-            return None
-
         # The provider found the end of speech by returning the transcript --
         # unless something already said where the command ended, or the run
         # did so at or past the end of the audio.
@@ -444,6 +453,9 @@ class _DefaultPipelineProcessor:
                 self._async_stt_vad_end(run.speech_ended_ms)
             elif provider_vad:
                 self._async_stt_vad_end(self._stt_last_timestamp_ms or 0)
+
+        if result is None:
+            return None
 
         if result.result != stt.SpeechResultState.SUCCESS:
             raise SpeechToTextError(
@@ -476,6 +488,7 @@ class _DefaultPipelineProcessor:
         run: voice_support.AudioRun | None = None,
         command_timeout_ms: int | None = None,
         no_speech_timeout_ms: int | None = None,
+        no_speech: asyncio.Future[None] | None = None,
         sample_rate: int = SAMPLE_RATE,
         sample_width: int = SAMPLE_WIDTH,
     ) -> AsyncGenerator[bytes]:
@@ -530,10 +543,6 @@ class _DefaultPipelineProcessor:
                         chunk.timestamp_ms - first_timestamp_ms >= no_speech_timeout_ms
                     )
                 ):
-                    _LOGGER.debug(
-                        "No speech started within %s ms", no_speech_timeout_ms
-                    )
-                    self._no_speech = True
                     self._async_stt_vad_end(chunk.timestamp_ms)
                     break
 
@@ -551,6 +560,15 @@ class _DefaultPipelineProcessor:
 
             self._stt_last_timestamp_ms = chunk.timestamp_ms
             yield chunk.audio
+
+        if (
+            (no_speech_timeout_ms is not None)
+            and (no_speech is not None)
+            and (run is not None)
+            and (run.speech_started_ms is None)
+        ):
+            _LOGGER.debug("The run heard no speech")
+            no_speech.set_result(None)
 
     @callback
     def _async_stt_vad_start(self, timestamp_ms: int) -> None:
@@ -1054,20 +1072,23 @@ class _DefaultPipelineProcessor:
                 stt_input_stream = buffer_then_audio_stream()
 
             no_speech_timeout_ms: int | None = None
+            prompt_on_no_speech = False
             if (self.tts_stream is not None) and (
                 (conversation_data := self._conversation_data) is not None
             ):
-                # Only a run that follows a wake word asks what the user wants.
-                # The run that listens for the answer to a question does not.
-                if (
-                    (
-                        (request.wake_word_phrase is not None)
-                        or (self.host.start_stage == PipelineStage.WAKE_WORD)
-                    )
-                    and (not self._intent_agent_only)
-                    and (not conversation_data.no_speech_prompted)
-                ):
+                if conversation_data.no_speech_prompted:
+                    # The run listens for the answer to "Hmm?". It does not
+                    # ask again.
+                    no_speech_timeout_ms = RUN_COMMAND_TIMEOUT_MS
+                elif (
+                    # Only a run that follows a wake word asks what the user
+                    # wants. The run that listens for the answer to a question
+                    # of the conversation agent does not.
+                    (request.wake_word_phrase is not None)
+                    or (self.host.start_stage == PipelineStage.WAKE_WORD)
+                ) and (not self._intent_agent_only):
                     no_speech_timeout_ms = NO_SPEECH_TIMEOUT_MS
+                    prompt_on_no_speech = True
                 conversation_data.no_speech_prompted = False
 
             intent_input = await self.speech_to_text(
@@ -1077,13 +1098,17 @@ class _DefaultPipelineProcessor:
             )
             # The run ends with the command
             await self._audio_input.async_close_run()
+            if (intent_input is None) and (not prompt_on_no_speech):
+                # Nobody answered "Hmm?". The run ends without a response.
+                self.cleanup()
+                return
             current_stage = PipelineStage.INTENT
 
         if self.host.end_stage != PipelineStage.STT:
             tts_input = request.tts_input
             all_targets_in_satellite_area = False
 
-            if self._no_speech:
+            if (current_stage == PipelineStage.INTENT) and (intent_input is None):
                 tts_input = self._async_no_speech_prompt(
                     request.session.conversation_id
                 )

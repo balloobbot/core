@@ -409,7 +409,11 @@ def _tts_inputs(events: list[PipelineEvent]) -> list[str]:
 async def test_a_run_without_speech_asks_what_the_user_wants_once(
     hass: HomeAssistant, mock_stt_provider_entity: MockSTTProviderEntity
 ) -> None:
-    """Test the run asks what the user wants when the app hears no speech."""
+    """Test the run asks what the user wants when the app hears no speech.
+
+    The run that listens for the answer ends without a response when the
+    app hears no speech again.
+    """
     audio = (WAKE, COMMAND, COMMAND, COMMAND, COMMAND, COMMAND)
     with (
         patch(
@@ -442,7 +446,6 @@ async def test_a_run_without_speech_asks_what_the_user_wants_once(
         assert _tts_inputs(events) == ["Hmm?"]
         assert b"".join(mock_stt_provider_entity.received) == COMMAND * 3
 
-        # The run that listens for the answer does not ask again
         mock_stt_provider_entity.received.clear()
         events = await _async_run_pipeline(
             hass,
@@ -453,8 +456,51 @@ async def test_a_run_without_speech_asks_what_the_user_wants_once(
             conversation_id=intent_output["conversation_id"],
         )
 
-    assert _tts_inputs(events) != ["Hmm?"]
-    assert b"".join(mock_stt_provider_entity.received) == COMMAND * 5
+    assert [event.type for event in events] == [
+        PipelineEventType.RUN_START,
+        PipelineEventType.WAKE_WORD_END,
+        PipelineEventType.STT_START,
+        PipelineEventType.RUN_END,
+    ]
+
+
+@pytest.mark.usefixtures("init_components")
+async def test_a_run_without_speech_does_not_wait_for_speech_to_text(
+    hass: HomeAssistant, mock_stt_provider_entity: MockSTTProviderEntity
+) -> None:
+    """Test the run asks at once, also when speech-to-text is slow."""
+    cancelled = asyncio.Event()
+
+    async def slow_speech_to_text(metadata, stream):
+        async for _chunk in stream:
+            pass
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.set()
+
+    with (
+        patch(
+            "homeassistant.components.assist_pipeline.default_pipeline.NO_SPEECH_TIMEOUT_MS",
+            3 * MS_PER_CHUNK,
+        ),
+        patch.object(
+            mock_stt_provider_entity,
+            "async_process_audio_stream",
+            slow_speech_to_text,
+        ),
+    ):
+        events = await _async_run_pipeline(
+            hass,
+            _audio_stream(WAKE, COMMAND, COMMAND, COMMAND, COMMAND, COMMAND),
+            is_vad_enabled=True,
+            client=MockClient([(0, accepted(MS_PER_CHUNK))]),
+            end_stage=assist_pipeline.PipelineStage.TTS,
+        )
+        await hass.async_block_till_done()
+
+    assert _tts_inputs(events) == ["Hmm?"]
+    assert cancelled.is_set()
 
 
 @pytest.mark.parametrize(
