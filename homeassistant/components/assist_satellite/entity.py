@@ -42,10 +42,10 @@ ANSWER_TIMEOUT = 60
 
 # Seconds that a live session for one command waits for the first turn. The pipeline
 # ends a session in which nobody speaks. This limit is for a session with sound that
-# the conversation entity takes no turn for. A first command can be long.
+# the live conversation entity takes no turn for. A first command can be long.
 LIVE_COMMAND_TIMEOUT = 60
 
-# Prompt for the conversation entity that asks a question in a live session
+# Prompt for the live conversation entity that asks a question in a live session
 LIVE_ASK_QUESTION_PROMPT = (
     "You called the user to ask one question for an automation. "
     "Ask the question and listen to the answer. "
@@ -56,8 +56,8 @@ LIVE_ASK_QUESTION_PROMPT = (
     "the hang_up tool. The user does not have to say goodbye in this call."
 )
 
-# Prompt for the conversation entity in a live session that is for one command,
-# such as a session that a wake word starts
+# Prompt for the live conversation entity in a live session that is for one
+# command, such as a session that a wake word starts
 LIVE_SINGLE_COMMAND_PROMPT = (
     "The user started this session with a wake word. Most times the user wants one "
     "command or one quick answer. Answer in one or two short sentences. "
@@ -72,8 +72,8 @@ LIVE_SINGLE_COMMAND_PROMPT = (
     "your answer."
 )
 
-# System message for the conversation entity when the user says nothing at the start of
-# a live session that is for one command
+# System message for the live conversation entity when the user says nothing at the
+# start of a live session that is for one command
 LIVE_LISTENING_MESSAGE = (
     "The user started a new session now and did not speak yet. "
     'Say only "Hm?" as a short question with a rising tone, as a person does '
@@ -326,7 +326,8 @@ class AssistSatelliteEntity(entity.Entity):
 
         Calls async_start_conversation. A satellite that starts live sessions
         gets a call to async_start_live_session when the pipeline supports them
-        and no media is given. The conversation entity then says the message.
+        and no media is given. The live conversation entity then says the
+        message.
         """
         # A busy satellite keeps its pipeline, which can hold the answer to a question
         if self._is_announcing:
@@ -345,9 +346,10 @@ class AssistSatelliteEntity(entity.Entity):
         if start_message is None:
             start_message = ""
 
+        starts_live_session = self._async_starts_live_session()
         announcement: AssistSatelliteAnnouncement | None = None
-        # In a live session, the conversation entity says the start message
-        if start_media_id or not self._async_starts_live_session():
+        # In a live session, the live conversation entity says the start message
+        if start_media_id or not starts_live_session:
             announcement = await self._resolve_announcement_media_id(
                 start_message,
                 start_media_id,
@@ -411,16 +413,27 @@ class AssistSatelliteEntity(entity.Entity):
     async def async_start_live_session(self, start_message: str | None) -> None:
         """Start a live session from the satellite.
 
-        The conversation entity says start_message first.
+        The live conversation entity says start_message first.
         """
         raise NotImplementedError
 
     @callback
     def _async_starts_live_session(self) -> bool:
-        """Return whether a conversation with the satellite is a live session."""
-        return bool(
+        """Return whether a conversation with the satellite is a live session.
+
+        Raise if the pipeline only supports live sessions and the satellite
+        does not support them.
+        """
+        if not async_pipeline_supports_live(self.hass, self._resolve_pipeline()):
+            return False
+        if not (
             (self.supported_features or 0) & AssistSatelliteEntityFeature.LIVE_SESSION
-        ) and async_pipeline_supports_live(self.hass, self._resolve_pipeline())
+        ):
+            raise ServiceValidationError(
+                translation_domain=DOMAIN,
+                translation_key="live_session_not_supported",
+            )
+        return True
 
     async def async_internal_ask_question(
         self,
@@ -443,7 +456,8 @@ class AssistSatelliteEntity(entity.Entity):
 
         Calls async_start_conversation. A satellite that starts live sessions
         gets a call to async_start_live_session when the pipeline supports them
-        and no media is given. The conversation entity then says the message.
+        and no media is given. The live conversation entity then says the
+        message.
         """
         # A busy satellite keeps its pipeline, which can hold the answer to a question
         if self._is_announcing:
@@ -454,9 +468,10 @@ class AssistSatelliteEntity(entity.Entity):
         if question is None:
             question = ""
 
+        starts_live_session = self._async_starts_live_session()
         announcement: AssistSatelliteAnnouncement | None = None
-        # In a live session, the conversation entity asks the question
-        if question_media_id or not self._async_starts_live_session():
+        # In a live session, the live conversation entity asks the question
+        if question_media_id or not starts_live_session:
             announcement = await self._resolve_announcement_media_id(
                 question,
                 question_media_id,
@@ -574,11 +589,11 @@ class AssistSatelliteEntity(entity.Entity):
         """Triggers an Assist pipeline in Home Assistant from a satellite.
 
         A live run is one session: audio_stream and the response audio stay
-        open until the conversation entity hangs up or the stream ends. With
-        live_start_message, the conversation entity says that message first.
-        With live_single_command, the conversation entity is told to hang up
-        after the first command of the user. When the user says nothing at the
-        start, the entity shows that it listens.
+        open until the live conversation entity hangs up or the stream ends.
+        With live_start_message, the entity says that message first.
+        With live_single_command, the entity is told to hang up after the first
+        command of the user. When the user says nothing at the start, the
+        entity shows that it listens.
 
         silence_seconds in audio_settings is always taken from the satellite's
         VAD sensitivity.
@@ -593,7 +608,7 @@ class AssistSatelliteEntity(entity.Entity):
             live_listening_message = LIVE_LISTENING_MESSAGE
             if extra_system_prompt is None:
                 extra_system_prompt = LIVE_SINGLE_COMMAND_PROMPT
-            # The conversation entity takes no turn while the user is silent
+            # The live conversation entity takes no turn while the user is silent
             self._live_turn_seen = False
             audio_stream = self._async_live_command_audio(audio_stream)
 

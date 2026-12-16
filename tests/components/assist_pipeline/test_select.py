@@ -37,6 +37,13 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .conftest import AUDIO_AGENT_ID, MockAudioConversationEntity
 
+from tests.components.live_conversation.common import (
+    LIVE_AGENT_ID,
+    TEST_DOMAIN as LIVE_AGENT_DOMAIN,
+    MockLiveConversationEntity,
+    async_setup_live_agent,
+)
+
 
 class SelectPlatform(MockPlatform):
     """Fake select platform."""
@@ -70,6 +77,13 @@ def _registered_audio_agent() -> MockAudioConversationEntity:
 def mock_audio_agent() -> MockAudioConversationEntity:
     """Mock conversation agent with audio input and output."""
     return _registered_audio_agent()
+
+
+def _registered_live_agent() -> MockLiveConversationEntity:
+    """Return a live conversation entity that is in the entity registry."""
+    agent = MockLiveConversationEntity()
+    agent._attr_unique_id = "live-agent"
+    return agent
 
 
 @pytest.fixture
@@ -433,6 +447,64 @@ async def test_select_entity_conversation_entity(
         "Audio Agent",
         "Home Assistant",
     ]
+
+
+async def test_select_entity_live_conversation_entity(
+    hass: HomeAssistant,
+    entity_registry: er.EntityRegistry,
+    init_select: MockConfigEntry,
+) -> None:
+    """Test selecting a live conversation entity."""
+    config_entry = init_select  # nicer naming
+    config_entry.mock_state(hass, ConfigEntryState.LOADED)
+    live_agent = _registered_live_agent()
+    await async_setup_live_agent(hass, live_agent)
+
+    pipeline_entity_id = entity_registry.async_get_entity_id(
+        Platform.SELECT, DOMAIN, "test-prefix-pipeline"
+    )
+    assert pipeline_entity_id is not None
+
+    state = hass.states.get(pipeline_entity_id)
+    assert state is not None
+    assert state.state == "preferred"
+    assert state.attributes["options"] == ["preferred", "Home Assistant", "Live Agent"]
+
+    await hass.services.async_call(
+        "select",
+        "select_option",
+        {"entity_id": pipeline_entity_id, "option": "Live Agent"},
+        blocking=True,
+    )
+
+    state = hass.states.get(pipeline_entity_id)
+    assert state is not None
+    assert state.state == "Live Agent"
+    assert async_get_selected_pipeline_id(hass, pipeline_entity_id) == LIVE_AGENT_ID
+
+    # The select loads before the live conversation entity
+    assert await hass.config_entries.async_forward_entry_unload(
+        config_entry, Platform.SELECT
+    )
+    await live_agent.async_remove()
+    await hass.config_entries.async_forward_entry_setups(
+        config_entry, [Platform.SELECT]
+    )
+
+    state = hass.states.get(pipeline_entity_id)
+    assert state is not None
+    assert state.state == "preferred"
+    assert state.attributes["options"] == ["preferred", "Home Assistant"]
+    assert async_get_selected_pipeline_id(hass, pipeline_entity_id) is None
+
+    # The select keeps its choice until the live conversation entity loads
+    platform = entity_platform.async_get_platforms(hass, LIVE_AGENT_DOMAIN)[0]
+    await platform.async_add_entities([_registered_live_agent()])
+
+    state = hass.states.get(pipeline_entity_id)
+    assert state is not None
+    assert state.state == "Live Agent"
+    assert async_get_selected_pipeline_id(hass, pipeline_entity_id) == LIVE_AGENT_ID
 
 
 async def test_select_entity_conversation_entity_with_pipeline_name(
