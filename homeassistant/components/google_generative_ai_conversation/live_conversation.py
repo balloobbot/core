@@ -348,14 +348,16 @@ class _LiveSession:
                 await self._async_add_transcripts()
             if content.turn_complete:
                 repeated = await self._async_repeat_unheard(connection)
-                await self._async_end_response()
                 held, self._held_results = self._held_results, []
-                if held and not self._turn_has_audio:
-                    # The model hung up before it spoke. It speaks after the results
-                    self._idle.clear()
+                # The model hung up before it spoke. It speaks after the results
+                unspoken = bool(held) and not self._turn_has_audio
+                if unspoken:
+                    # The user did not hear it
+                    self._assistant_transcript = ""
+                # The session ends when the model is idle after a hang up
+                await self._async_end_response(idle=not (repeated or unspoken))
+                if unspoken:
                     await connection.send_tool_response(function_responses=held)
-                if repeated:
-                    self._idle.clear()
                 self._turn_has_audio = False
 
         if message.tool_call is not None:
@@ -371,11 +373,12 @@ class _LiveSession:
         # The user spoke before the model responds
         await self._async_add_user_transcript()
 
-    async def _async_end_response(self) -> None:
+    async def _async_end_response(self, idle: bool = True) -> None:
         """Mark that the model is done or was interrupted."""
         await self._async_add_transcripts()
         self._speaking = False
-        self._idle.set()
+        if idle:
+            self._idle.set()
 
     async def _async_repeat_unheard(self, connection: AsyncSession) -> bool:
         """Ask the model to say again a message that it gave without audio."""
