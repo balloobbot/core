@@ -72,6 +72,34 @@
           "description": "Configure the conversation agent"
         }
       }
+    },
+    "live": {
+      "abort": {
+        "cannot_connect": "[%key:common::config_flow::error::cannot_connect%]",
+        "entry_not_loaded": "[%key:component::open_router::config_subentries::ai_task_data::abort::entry_not_loaded%]"
+      },
+      "entry_type": "Live conversation agent",
+      "initiate_flow": {
+        "reconfigure": "Reconfigure live conversation agent",
+        "user": "Add live conversation agent"
+      },
+      "step": {
+        "init": {
+          "data": {
+            "llm_hass_api": "[%key:common::config_flow::data::llm_hass_api%]",
+            "model": "[%key:common::generic::model%]",
+            "prompt": "[%key:common::config_flow::data::prompt%]",
+            "voice": "Voice"
+          },
+          "data_description": {
+            "llm_hass_api": "[%key:common::config_flow::data_description::llm_hass_api%]",
+            "model": "The realtime model that holds the live session",
+            "prompt": "[%key:component::open_router::config_subentries::conversation::step::init::data_description::prompt%]",
+            "voice": "A voice of the selected model. Leave empty to use the default voice of the model."
+          },
+          "description": "The agent hears and speaks itself in a live session, like a phone call."
+        }
+      }
     }
   },
   "exceptions": {
@@ -101,6 +129,15 @@
     },
     "json_parse_error": {
       "message": "Error with OpenRouter structured response"
+    },
+    "live_audio_format_not_supported": {
+      "message": "The audio of the user must be 16-bit mono PCM"
+    },
+    "live_session_error": {
+      "message": "Error talking to OpenRouter"
+    },
+    "live_session_not_started": {
+      "message": "Unable to start the live session: {error}"
     },
     "no_image_returned": {
       "message": "OpenRouter did not return an image"

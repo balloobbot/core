@@ -1,15 +1,19 @@
 """Test the OpenRouter config flow."""
 
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
-from pytest_homeassistant.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry, async_load_fixture
+from pytest_homeassistant.test_util.aiohttp import AiohttpClientMocker
 from python_open_router import OpenRouterError
 
+from homeassistant.components.open_router.config_flow import REALTIME_MODELS_URL
 from homeassistant.components.open_router.const import (
     CONF_OUTPUT_MODALITIES,
     CONF_PROMPT,
     CONF_REASONING,
+    CONF_VOICE,
     CONF_WEB_SEARCH,
     DOMAIN,
 )
@@ -522,7 +526,7 @@ async def test_reconfigure_ai_task(
 
 @pytest.mark.parametrize(
     "subentry_type",
-    ["conversation", "ai_task_data"],
+    ["conversation", "ai_task_data", "live"],
 )
 async def test_reconfigure_entry_not_loaded(
     hass: HomeAssistant,
@@ -752,3 +756,126 @@ async def test_reconfigure_conversation_subentry_empty_llm_api(
     schema = result["data_schema"].schema
     key = next(k for k in schema if k == CONF_LLM_HASS_API)
     assert key.default() == []
+
+
+@pytest.fixture
+async def mock_realtime_models(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> AiohttpClientMocker:
+    """Mock the model listing of the realtime API."""
+    aioclient_mock.get(
+        REALTIME_MODELS_URL,
+        text=await async_load_fixture(hass, "realtime_models.json", DOMAIN),
+    )
+    return aioclient_mock
+
+
+async def test_create_live_agent(
+    hass: HomeAssistant,
+    mock_openai_client: AsyncMock,
+    mock_realtime_models: AiohttpClientMocker,
+    mock_config_entry: MockConfigEntry,
+) -> None:
+    """Test creating a live conversation agent."""
+    await setup_integration(hass, mock_config_entry)
+
+    result = await hass.config_entries.subentries.async_init(
+        (mock_config_entry.entry_id, "live"),
+        context={"source": SOURCE_USER},
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert not result["errors"]
+    assert result["step_id"] == "init"
+
+    assert mock_realtime_models.mock_calls[0][3] == {"Authorization": "Bearer bla"}
+    # Only the models that use the events of OpenAI Realtime
+    assert result["data_schema"].schema["model"].config["options"] == [
+        {"value": "x-ai/grok-voice", "label": "xAI: Grok Voice"},
+        {"value": "google/gemini-3.8-live", "label": "Google: Gemini 3.8 Live"},
+        {"value": "openai/gpt-realtime-2.1", "label": "OpenAI: GPT Realtime 2.1"},
+    ]
+
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"],
+        {
+            CONF_MODEL: "openai/gpt-realtime-2.1",
+            CONF_PROMPT: "you are an assistant",
+            CONF_LLM_HASS_API: ["assist"],
+            CONF_VOICE: "marin",
+        },
+    )
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["title"] == "OpenAI: GPT Realtime 2.1"
+    assert result["data"] == {
+        CONF_MODEL: "openai/gpt-realtime-2.1",
+        CONF_PROMPT: "you are an assistant",
+        CONF_LLM_HASS_API: ["assist"],
+        CONF_VOICE: "marin",
+    }
+    await hass.async_block_till_done()
+    assert hass.states.get("conversation.openai_gpt_realtime_2_1") is not None
+
+
+async def test_reconfigure_live_agent(
+    hass: HomeAssistant,
+    mock_openai_client: AsyncMock,
+    mock_realtime_models: AiohttpClientMocker,
+    mock_config_entry: MockConfigEntry,
+) -> None:
+    """Test reconfiguring a live conversation agent."""
+    await setup_integration(hass, mock_config_entry)
+    result = await hass.config_entries.subentries.async_init(
+        (mock_config_entry.entry_id, "live"),
+        context={"source": SOURCE_USER},
+    )
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"],
+        {
+            CONF_MODEL: "openai/gpt-realtime-2.1",
+            CONF_PROMPT: "you are an assistant",
+            CONF_LLM_HASS_API: ["assist"],
+            CONF_VOICE: "marin",
+        },
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+    subentry_id = get_subentry_id(mock_config_entry, "live")
+
+    result = await mock_config_entry.start_subentry_reconfigure_flow(hass, subentry_id)
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "init"
+
+    # The user makes the optional fields empty
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], {CONF_MODEL: "x-ai/grok-voice"}
+    )
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reconfigure_successful"
+    assert mock_config_entry.subentries[subentry_id].data == {
+        CONF_MODEL: "x-ai/grok-voice"
+    }
+
+
+@pytest.mark.parametrize(
+    "mock_kwargs", [{"status": 403}, {"exc": TimeoutError}], ids=["refused", "timeout"]
+)
+async def test_live_agent_cannot_connect(
+    hass: HomeAssistant,
+    mock_openai_client: AsyncMock,
+    aioclient_mock: AiohttpClientMocker,
+    mock_config_entry: MockConfigEntry,
+    mock_kwargs: dict[str, Any],
+) -> None:
+    """Test the model listing of the realtime API fails."""
+    await setup_integration(hass, mock_config_entry)
+    aioclient_mock.get(REALTIME_MODELS_URL, **mock_kwargs)
+
+    result = await hass.config_entries.subentries.async_init(
+        (mock_config_entry.entry_id, "live"),
+        context={"source": SOURCE_USER},
+    )
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "cannot_connect"
