@@ -466,3 +466,76 @@ async def test_live_session_message_without_audio(
             for content in chat_log.content
             if isinstance(content, AssistantContent)
         ] == ["Hello!"]
+
+
+@pytest.mark.usefixtures("mock_init_live_component", "mock_live_connect")
+async def test_live_session_speaks_after_hang_up_result(
+    hass: HomeAssistant,
+    mock_live_session: MockLiveSession,  # noqa: F811
+) -> None:
+    """Test that the session waits for the model to speak after a silent hang up."""
+    audio_output = Mock(hung_up=False)
+    hung_up = asyncio.Event()
+
+    def hang_up() -> None:
+        audio_output.hung_up = True
+        hung_up.set()
+
+    audio_output.async_hang_up.side_effect = hang_up
+    # Time in which the session can see that the audio of the user ended
+    wait = [LiveServerMessage()] * 10
+    mock_live_session.steps = [
+        [
+            LiveServerMessage(
+                tool_call=LiveServerToolCall(
+                    function_calls=[FunctionCall(id="call-1", name="hang_up", args={})]
+                )
+            ),
+            *wait,
+            # The model sometimes gives its goodbye as text only
+            LiveServerMessage(
+                server_content=LiveServerContent(
+                    output_transcription=Transcription(text="Goodbye!")
+                )
+            ),
+            GENERATION_COMPLETE,
+            TURN_COMPLETE,
+        ],
+        [*wait, _speech(b"audio1", "Goodbye!"), GENERATION_COMPLETE, TURN_COMPLETE],
+    ]
+
+    async def audio() -> AsyncGenerator[bytes]:
+        yield bytes(320)
+        # The audio of the user ends at a hang up
+        await hung_up.wait()
+
+    session = live_conversation.LiveSession(
+        context=Context(),
+        conversation_id=None,
+        device_id=None,
+        satellite_id=None,
+        language="en",
+        agent_id=AGENT_ID,
+        input_format=INPUT_FORMAT,
+        audio_input=audio(),
+        audio_output=audio_output,
+    )
+
+    with (
+        chat_session.async_get_chat_session(
+            hass, context=session.context
+        ) as session_of_chat,
+        conversation.async_get_chat_log(hass, session_of_chat) as chat_log,
+    ):
+        session.conversation_id = session_of_chat.conversation_id
+        async with asyncio.timeout(1):
+            await live_conversation.async_converse(hass, session)
+
+        assert mock_live_session.send_tool_response.await_count == 1
+        audio_output.async_write.assert_called_once_with(b"audio1")
+        # The chat log has the goodbye that the user heard
+        assert [
+            content.content
+            for content in chat_log.content
+            if isinstance(content, AssistantContent) and content.content
+        ] == ["Goodbye!"]
