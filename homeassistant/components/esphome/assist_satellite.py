@@ -35,7 +35,7 @@ from homeassistant.components.assist_pipeline import (
     PipelineNotFound,
     PipelineStage,
     async_get_pipeline,
-    async_pipeline_supports_live,
+    async_is_live_conversation_entity,
     indexed_select_key,
 )
 from homeassistant.components.http import StaticPathConfig
@@ -791,13 +791,14 @@ class EsphomeAssistSatellite(
             live_request = request
             request.started.set()
 
-        # A run of a device without live sessions is not live. On a live
-        # pipeline, the device gets the error of the pipeline.
+        live_entity_selected = async_is_live_conversation_entity(
+            self.hass, self._resolve_pipeline()
+        )
         live = start_stage == PipelineStage.STT and (
             live_request is not None
             or (
                 bool(self._feature_flags & VoiceAssistantFeature.LIVE_SESSION)
-                and async_pipeline_supports_live(self.hass, self._resolve_pipeline())
+                and live_entity_selected
             )
         )
         self._live_session_open = live
@@ -811,7 +812,7 @@ class EsphomeAssistSatellite(
 
         _LOGGER.debug(
             "Running %s %s from %s to %s on audio channel %s",
-            "live session with pipeline" if live else "pipeline",
+            "live session with assistant" if live else "pipeline",
             "of the double press" if double_press else self._active_pipeline_index + 1,
             start_stage,
             end_stage,
@@ -831,25 +832,48 @@ class EsphomeAssistSatellite(
                 async with self._pipeline_lock:
                     self._active_request_task = task
                     self._forward_pipeline_events = True
-                    await self.async_accept_pipeline_from_satellite(
-                        audio_stream=self._wrap_audio_stream(audio_queue),
-                        start_stage=start_stage,
-                        end_stage=end_stage,
-                        wake_word_phrase=wake_word_phrase,
-                        wake_word_audio_ms=wake_word_audio_ms,
-                        audio_settings=AudioSettings(
-                            noise_suppression_level=audio_settings.noise_suppression_level,
-                            auto_gain_dbfs=audio_settings.auto_gain,
-                            volume_multiplier=volume_multiplier,
-                        ),
-                        live=live,
-                        live_start_message=(
-                            live_request.start_message if live_request else None
-                        ),
-                        # A session that the user opens with a wake word or the
-                        # button is for one command
-                        live_single_command=live_request is None and not double_press,
+                    pipeline_audio_settings = AudioSettings(
+                        noise_suppression_level=audio_settings.noise_suppression_level,
+                        auto_gain_dbfs=audio_settings.auto_gain,
+                        volume_multiplier=volume_multiplier,
                     )
+                    if live:
+                        await self.async_accept_live_session_from_satellite(
+                            self._wrap_audio_stream(audio_queue),
+                            start_message=(
+                                live_request.start_message if live_request else None
+                            ),
+                            wake_word_phrase=wake_word_phrase,
+                            wake_word_audio_ms=wake_word_audio_ms,
+                            audio_settings=pipeline_audio_settings,
+                            # A session that the user opens with a wake word or
+                            # the button is for one command
+                            single_command=live_request is None and not double_press,
+                        )
+                    elif live_entity_selected:
+                        # A live conversation entity has no pipeline, and the
+                        # device has no live sessions
+                        for event in (
+                            PipelineEvent(PipelineEventType.RUN_START, {}),
+                            PipelineEvent(
+                                PipelineEventType.ERROR,
+                                {
+                                    "code": "live-session-not-supported",
+                                    "message": "The device does not support live sessions",
+                                },
+                            ),
+                            PipelineEvent(PipelineEventType.RUN_END),
+                        ):
+                            self._internal_on_pipeline_event(event)
+                    else:
+                        await self.async_accept_pipeline_from_satellite(
+                            audio_stream=self._wrap_audio_stream(audio_queue),
+                            start_stage=start_stage,
+                            end_stage=end_stage,
+                            wake_word_phrase=wake_word_phrase,
+                            wake_word_audio_ms=wake_word_audio_ms,
+                            audio_settings=pipeline_audio_settings,
+                        )
                     # A legacy speaker receives the reply on the microphone's UDP socket.
                     if (
                         self._udp_server is not None

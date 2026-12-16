@@ -10,7 +10,7 @@ import probatio
 import pytest
 from pytest_homeassistant.common import MockUser
 
-from homeassistant.components import stt
+from homeassistant.components import conversation, live_conversation, stt
 from homeassistant.components.assist_pipeline import (
     OPTION_PREFERRED,
     AudioSettings,
@@ -1372,11 +1372,14 @@ async def test_wake_word_start_keeps_responding(
 
 @pytest.fixture
 def live_entity(entity: MockAssistSatellite) -> Generator[MockAssistSatellite]:
-    """Return a satellite that starts live sessions, with a live pipeline."""
+    """Return a satellite that starts live sessions, with a live conversation entity."""
     entity._attr_supported_features |= AssistSatelliteEntityFeature.LIVE_SESSION
-    with patch(
-        "homeassistant.components.assist_satellite.entity.async_pipeline_supports_live",
-        return_value=True,
+    with (
+        patch(
+            "homeassistant.components.assist_satellite.entity.async_is_live_conversation_entity",
+            return_value=True,
+        ),
+        patch.object(entity, "_resolve_pipeline", return_value=LIVE_AGENT_ID),
     ):
         yield entity
 
@@ -1500,14 +1503,14 @@ async def test_ask_question_media_no_live_session(
     start_live_session.assert_not_called()
 
 
-async def test_ask_question_live_run_keeps_stages(
+async def test_ask_question_live_session_prompt(
     hass: HomeAssistant, init_components: ConfigEntry, live_entity: MockAssistSatellite
 ) -> None:
-    """Test that the live run for a question is not cut to speech-to-text."""
+    """Test the question and the prompt of the live session for a question."""
 
     async def async_start_live_session(start_message: str | None) -> None:
-        await live_entity.async_accept_pipeline_from_satellite(
-            object(), live=True, live_start_message=start_message
+        await live_entity.async_accept_live_session_from_satellite(
+            object(), start_message=start_message
         )
 
     with (
@@ -1515,8 +1518,8 @@ async def test_ask_question_live_run_keeps_stages(
             live_entity, "async_start_live_session", new=async_start_live_session
         ),
         patch(
-            "homeassistant.components.assist_satellite.entity.async_pipeline_from_audio_stream"
-        ) as mock_pipeline,
+            "homeassistant.components.assist_satellite.entity.async_live_session_from_audio_stream"
+        ) as mock_live_session,
         patch("homeassistant.components.assist_satellite.entity.ANSWER_TIMEOUT", 0),
         pytest.raises(HomeAssistantError),
     ):
@@ -1528,11 +1531,10 @@ async def test_ask_question_live_run_keeps_stages(
             return_response=True,
         )
 
-    kwargs = mock_pipeline.call_args.kwargs
-    assert kwargs["live"] is True
-    assert kwargs["live_start_message"] == "Is the door open?"
-    assert kwargs["end_stage"] is PipelineStage.TTS
-    assert kwargs["conversation_extra_system_prompt"] == LIVE_ASK_QUESTION_PROMPT
+    kwargs = mock_live_session.call_args.kwargs
+    assert kwargs["entity_id"] == LIVE_AGENT_ID
+    assert kwargs["start_message"] == "Is the door open?"
+    assert kwargs["extra_system_prompt"] == LIVE_ASK_QUESTION_PROMPT
 
 
 async def test_start_conversation_live_session(
@@ -1661,44 +1663,41 @@ async def test_start_conversation_live_session_not_started(
 
 
 @pytest.mark.parametrize(
-    ("live", "live_single_command", "extra_system_prompt", "expected_prompt"),
+    ("single_command", "extra_system_prompt", "expected_prompt"),
     [
-        (True, True, None, LIVE_SINGLE_COMMAND_PROMPT),
-        (True, False, None, None),
-        (False, True, None, None),
+        (True, None, LIVE_SINGLE_COMMAND_PROMPT),
+        (False, None, None),
         # The prompt of an action has priority
-        (True, True, "Ask about the door", "Ask about the door"),
+        (True, "Ask about the door", "Ask about the door"),
     ],
 )
 async def test_live_single_command_prompt(
     hass: HomeAssistant,
     init_components: ConfigEntry,
-    entity: MockAssistSatellite,
-    live: bool,
-    live_single_command: bool,
+    live_entity: MockAssistSatellite,
+    single_command: bool,
     extra_system_prompt: str | None,
     expected_prompt: str | None,
 ) -> None:
     """Test the prompt of a live session that is for one command."""
-    entity._extra_system_prompt = extra_system_prompt
+    live_entity._extra_system_prompt = extra_system_prompt
     with patch(
-        "homeassistant.components.assist_satellite.entity.async_pipeline_from_audio_stream"
-    ) as mock_pipeline:
-        await entity.async_accept_pipeline_from_satellite(
-            object(), live=live, live_single_command=live_single_command
+        "homeassistant.components.assist_satellite.entity.async_live_session_from_audio_stream"
+    ) as mock_live_session:
+        await live_entity.async_accept_live_session_from_satellite(
+            object(), single_command=single_command
         )
 
-    kwargs = mock_pipeline.call_args.kwargs
-    assert kwargs["live"] is live
-    assert kwargs["conversation_extra_system_prompt"] == expected_prompt
-    assert kwargs["live_single_command"] is (live and live_single_command)
+    kwargs = mock_live_session.call_args.kwargs
+    assert kwargs["extra_system_prompt"] == expected_prompt
+    assert kwargs["single_command"] is single_command
 
 
 @pytest.mark.parametrize(("turn", "expected_chunks"), [(False, 0), (True, 2)])
 async def test_live_single_command_no_command(
     hass: HomeAssistant,
     init_components: ConfigEntry,
-    entity: MockAssistSatellite,
+    live_entity: MockAssistSatellite,
     turn: bool,
     expected_chunks: int,
 ) -> None:
@@ -1709,7 +1708,7 @@ async def test_live_single_command_no_command(
         yield b"audio"
         yield b"audio"
 
-    async def async_pipeline_from_audio_stream(*args: Any, **kwargs: Any) -> None:
+    async def async_live_session_from_audio_stream(*args: Any, **kwargs: Any) -> None:
         if turn:
             kwargs["event_callback"](
                 PipelineEvent(
@@ -1717,20 +1716,20 @@ async def test_live_single_command_no_command(
                     {"delta": {"role": "user", "content": "Hello"}},
                 )
             )
-        chunks.extend([chunk async for chunk in kwargs["stt_stream"]])
+        chunks.extend([chunk async for chunk in kwargs["audio_stream"]])
 
     with (
         patch(
-            "homeassistant.components.assist_satellite.entity.async_pipeline_from_audio_stream",
-            new=async_pipeline_from_audio_stream,
+            "homeassistant.components.assist_satellite.entity.async_live_session_from_audio_stream",
+            new=async_live_session_from_audio_stream,
         ),
         # All audio comes after the timeout
         patch(
             "homeassistant.components.assist_satellite.entity.LIVE_COMMAND_TIMEOUT", -1
         ),
     ):
-        await entity.async_accept_pipeline_from_satellite(
-            audio_stream(), live=True, live_single_command=True
+        await live_entity.async_accept_live_session_from_satellite(
+            audio_stream(), single_command=True
         )
 
     assert len(chunks) == expected_chunks
@@ -1745,21 +1744,21 @@ async def test_live_single_command_no_command(
         ("ask_question", {"question_media_id": "media-source://given"}),
     ],
 )
-async def test_live_pipeline_without_live_session_feature(
+async def test_live_conversation_entity_without_live_session_feature(
     hass: HomeAssistant,
     init_components: ConfigEntry,
     entity: MockAssistSatellite,
     service: str,
     service_data: dict[str, str],
 ) -> None:
-    """Test a live pipeline on a satellite that does not support live sessions."""
+    """Test a live conversation entity on a satellite without live sessions."""
     await async_update_pipeline(
         hass, async_get_pipeline(hass), conversation_engine="conversation.some_llm"
     )
 
     with (
         patch(
-            "homeassistant.components.assist_satellite.entity.async_pipeline_supports_live",
+            "homeassistant.components.assist_satellite.entity.async_is_live_conversation_entity",
             return_value=True,
         ),
         pytest.raises(ServiceValidationError) as err,
@@ -1777,25 +1776,56 @@ async def test_live_pipeline_without_live_session_feature(
     assert entity.state == AssistSatelliteState.IDLE
 
 
-async def test_run_not_live_on_live_pipeline(
+async def test_accept_live_session(
     hass: HomeAssistant, init_components: ConfigEntry, entity: MockAssistSatellite
 ) -> None:
-    """Test a run that is not live on the pipeline of a live conversation entity."""
-    await async_setup_live_agent(hass, MockLiveConversationEntity())
+    """Test a live session of a satellite with a live conversation entity."""
+    live_agent = MockLiveConversationEntity()
+    start_messages: list[str | None] = []
+
+    async def handler(
+        session: live_conversation.LiveSession, chat_log: conversation.ChatLog
+    ) -> None:
+        start_messages.append(session.start_message)
+        assert entity.state == AssistSatelliteState.LISTENING
+        async for _chunk in session.audio_input:
+            pass
+
+    live_agent.live_session_handler = handler
+    await async_setup_live_agent(hass, live_agent)
 
     async def audio_stream() -> AsyncGenerator[bytes]:
         yield bytes(320)
 
     with patch.object(entity, "_resolve_pipeline", return_value=LIVE_AGENT_ID):
-        await entity.async_accept_pipeline_from_satellite(audio_stream())
+        await entity.async_accept_live_session_from_satellite(
+            audio_stream(), start_message="Hello"
+        )
 
     assert [event.type for event in entity.events] == [
         PipelineEventType.RUN_START,
-        PipelineEventType.ERROR,
         PipelineEventType.RUN_END,
     ]
-    assert entity.events[1].data == {
-        "code": "live-session-required",
-        "message": "the pipeline only supports live sessions",
-    }
+    assert entity.events[0].data is not None
+    assert entity.events[0].data["entity_id"] == LIVE_AGENT_ID
+    assert entity.events[1].data == {"reason": "closed"}
+    assert start_messages == ["Hello"]
     assert entity.state == AssistSatelliteState.IDLE
+
+
+async def test_accept_live_session_wake_word_intercepted(
+    hass: HomeAssistant, init_components: ConfigEntry, entity: MockAssistSatellite
+) -> None:
+    """Test that a wake word that someone waits for starts no live session."""
+    wake_word_task = hass.async_create_task(entity.async_intercept_wake_word())
+    await asyncio.sleep(0)
+
+    with patch(
+        "homeassistant.components.assist_satellite.entity.async_live_session_from_audio_stream"
+    ) as mock_live_session:
+        await entity.async_accept_live_session_from_satellite(
+            object(), wake_word_phrase="ok nabu"
+        )
+
+    assert await wake_word_task == "ok nabu"
+    mock_live_session.assert_not_called()

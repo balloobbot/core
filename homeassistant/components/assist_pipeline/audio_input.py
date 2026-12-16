@@ -4,25 +4,78 @@ import asyncio
 from collections.abc import AsyncGenerator, AsyncIterable
 from dataclasses import dataclass, field, replace
 import logging
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 
 import audioop  # pylint: disable=deprecated-module
 
 from homeassistant.components import voice_support
-from homeassistant.core import callback
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.util import slugify
 
 from .audio_enhancer import AudioEnhancer, EnhancedAudioChunk, MicroVadSpeexEnhancer
 from .const import BYTES_PER_CHUNK, MS_PER_CHUNK, SAMPLE_WIDTH, SATELLITE_ABORT
-from .controller import PipelineController
 from .error import PipelineRunValidationError, SpeechToTextError
-from .models import PipelineEvent, PipelineEventType, PipelineStage
+from .models import AudioSettings, PipelineEvent, PipelineEventType, PipelineStage
 from .vad import AudioBuffer, chunk_samples
 
 if TYPE_CHECKING:
     from .run import PipelineInput
 
 _LOGGER = logging.getLogger(__name__)
+
+
+class AudioInputController(Protocol):
+    """Home Assistant services exposed to the audio input of a run."""
+
+    wake_word_verification: str | None
+
+    @property
+    def hass(self) -> HomeAssistant:
+        """Return the Home Assistant instance."""
+
+    @property
+    def start_stage(self) -> PipelineStage:
+        """Return the first stage to process."""
+
+    @property
+    def audio_settings(self) -> AudioSettings:
+        """Return audio processing settings."""
+
+    @property
+    def satellite_id(self) -> str | None:
+        """Return the satellite associated with the run."""
+
+    @callback
+    def process_event(self, event: PipelineEvent) -> None:
+        """Forward a pipeline event."""
+
+    @callback
+    def capture_audio(self, audio_bytes: bytes | None) -> None:
+        """Capture an audio chunk."""
+
+    @callback
+    def start_debug_recording(self, name: str) -> None:
+        """Start a new debug recording."""
+
+    @callback
+    def accept_wake_word(self, wake_word_phrase: str) -> None:
+        """Accept a detected wake word."""
+
+
+class AudioRequest(Protocol):
+    """The audio of the user and the wake word that started it."""
+
+    @property
+    def stt_stream(self) -> AsyncIterable[bytes] | None:
+        """Return the audio of the user."""
+
+    @property
+    def wake_word_phrase(self) -> str | None:
+        """Return the wake word that started the audio."""
+
+    @property
+    def wake_word_audio_ms(self) -> int | None:
+        """Return the length of the wake word audio at the start of the stream."""
 
 
 async def _take_audio(
@@ -67,7 +120,7 @@ def validate_audio_input(request: PipelineInput) -> None:
 class AudioInput:
     """The audio of the user, from the satellite to the stages that hear it."""
 
-    host: PipelineController
+    host: AudioInputController
     find_command_end: bool
     score_speech: bool = False
     """Score each chunk for speech, also when nothing finds the end of a command."""
@@ -94,7 +147,7 @@ class AudioInput:
             )
 
     async def async_open(
-        self, request: PipelineInput
+        self, request: AudioRequest
     ) -> AsyncIterable[EnhancedAudioChunk] | None:
         """Return the processed audio, or None if its wake word was refused."""
         stt_stream = request.stt_stream
@@ -177,7 +230,7 @@ class AudioInput:
 
     async def _async_start_audio_run(
         self,
-        request: PipelineInput,
+        request: AudioRequest,
         audio_stream: AsyncIterable[bytes],
     ) -> voice_support.AudioRun | None:
         """Open an audio run over the stream, or None to go on without one."""

@@ -41,6 +41,7 @@ from tests.components.tts.common import MockResultStream
 
 _ONE_SECOND = 16000 * 2  # 16Khz 16-bit
 _MEDIA_ID = "12345"
+_LIVE_ENTITY_ID = "live_conversation.mock"
 
 
 @pytest.fixture(autouse=True)
@@ -1424,7 +1425,7 @@ async def test_start_live_session(
     mock_protocol.outgoing_call = Mock()
     runs: list[dict[str, Any]] = []
 
-    async def async_pipeline_from_audio_stream(*args: Any, **kwargs: Any) -> None:
+    async def async_live_session_from_audio_stream(*args: Any, **kwargs: Any) -> None:
         runs.append(kwargs)
         # The live conversation entity hangs up
         kwargs["event_callback"](
@@ -1436,12 +1437,13 @@ async def test_start_live_session(
 
     with (
         patch(
-            "homeassistant.components.voip.assist_satellite.async_pipeline_supports_live",
+            "homeassistant.components.voip.assist_satellite.async_is_live_conversation_entity",
             return_value=True,
         ),
+        patch.object(satellite, "_resolve_pipeline", return_value=_LIVE_ENTITY_ID),
         patch(
-            "homeassistant.components.assist_satellite.entity.async_pipeline_from_audio_stream",
-            new=async_pipeline_from_audio_stream,
+            "homeassistant.components.assist_satellite.entity.async_live_session_from_audio_stream",
+            new=async_live_session_from_audio_stream,
         ),
     ):
         satellite.connection_made(Mock())
@@ -1459,8 +1461,8 @@ async def test_start_live_session(
             await call_task
 
     assert len(runs) == 1
-    assert runs[0]["live"] is True
-    assert runs[0]["live_start_message"] == start_message
+    assert runs[0]["entity_id"] == _LIVE_ENTITY_ID
+    assert runs[0]["start_message"] == start_message
 
 
 @pytest.mark.parametrize("reason", ["hang_up", "silence"])
@@ -1473,7 +1475,7 @@ async def test_live_session_incoming_call(
     runs: list[dict[str, Any]] = []
     run_done = asyncio.Event()
 
-    async def async_pipeline_from_audio_stream(*args: Any, **kwargs: Any) -> None:
+    async def async_live_session_from_audio_stream(*args: Any, **kwargs: Any) -> None:
         runs.append(kwargs)
         kwargs["event_callback"](
             assist_pipeline.PipelineEvent(
@@ -1485,12 +1487,13 @@ async def test_live_session_incoming_call(
 
     with (
         patch(
-            "homeassistant.components.voip.assist_satellite.async_pipeline_supports_live",
+            "homeassistant.components.voip.assist_satellite.async_is_live_conversation_entity",
             return_value=True,
         ),
+        patch.object(satellite, "_resolve_pipeline", return_value=_LIVE_ENTITY_ID),
         patch(
-            "homeassistant.components.assist_satellite.entity.async_pipeline_from_audio_stream",
-            new=async_pipeline_from_audio_stream,
+            "homeassistant.components.assist_satellite.entity.async_live_session_from_audio_stream",
+            new=async_live_session_from_audio_stream,
         ),
         patch.object(satellite, "_async_hang_up") as mock_hang_up,
     ):
@@ -1501,8 +1504,8 @@ async def test_live_session_incoming_call(
         await hass.async_block_till_done(wait_background_tasks=True)
 
     assert len(runs) == 1
-    assert runs[0]["live"] is True
-    assert runs[0]["live_start_message"] == "Hello, how can I help?"
+    assert runs[0]["entity_id"] == _LIVE_ENTITY_ID
+    assert runs[0]["start_message"] == "Hello, how can I help?"
     # Home Assistant ends the call
     mock_hang_up.assert_awaited_once()
 
@@ -1516,8 +1519,8 @@ async def test_live_session_caller_hangs_up(
     run_started = asyncio.Event()
     run_done = asyncio.Event()
 
-    async def async_pipeline_from_audio_stream(*args: Any, **kwargs: Any) -> None:
-        async for chunk in kwargs["stt_stream"]:
+    async def async_live_session_from_audio_stream(*args: Any, **kwargs: Any) -> None:
+        async for chunk in kwargs["audio_stream"]:
             received.append(chunk)
             run_started.set()
         kwargs["event_callback"](
@@ -1530,12 +1533,13 @@ async def test_live_session_caller_hangs_up(
 
     with (
         patch(
-            "homeassistant.components.voip.assist_satellite.async_pipeline_supports_live",
+            "homeassistant.components.voip.assist_satellite.async_is_live_conversation_entity",
             return_value=True,
         ),
+        patch.object(satellite, "_resolve_pipeline", return_value=_LIVE_ENTITY_ID),
         patch(
-            "homeassistant.components.assist_satellite.entity.async_pipeline_from_audio_stream",
-            new=async_pipeline_from_audio_stream,
+            "homeassistant.components.assist_satellite.entity.async_live_session_from_audio_stream",
+            new=async_live_session_from_audio_stream,
         ),
     ):
         satellite.connection_made(Mock())
