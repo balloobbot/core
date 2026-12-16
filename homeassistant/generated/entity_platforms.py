@@ -32,6 +32,7 @@ class EntityPlatforms(StrEnum):
     INFRARED = "infrared"
     LAWN_MOWER = "lawn_mower"
     LIGHT = "light"
+    LIVE_CONVERSATION = "live_conversation"
     LOCK = "lock"
     MEDIA_PLAYER = "media_player"
     NOTIFY = "notify"
