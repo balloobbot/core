@@ -9,7 +9,6 @@ import pytest
 from pytest_homeassistant.common import MockConfigEntry
 
 from homeassistant import config_entries
-from homeassistant.components import conversation
 from homeassistant.components.openai_conversation.config_flow import (
     RECOMMENDED_CONVERSATION_OPTIONS,
 )
@@ -1850,12 +1849,7 @@ async def test_creating_live_subentry(
     assert new_subentry.title == "Front door"
 
     await hass.async_block_till_done()
-    state = hass.states.get("conversation.front_door")
-    assert state is not None
-    assert state.attributes["supported_features"] == (
-        conversation.ConversationEntityFeature.LIVE
-        | conversation.ConversationEntityFeature.CONTROL
-    )
+    assert hass.states.get("live_conversation.front_door") is not None
 
 
 async def test_live_subentry_not_loaded(
@@ -1911,11 +1905,7 @@ async def test_live_reconfigure(
     assert result["reason"] == "reconfigure_successful"
     assert subentry.data == {CONF_VOICE: "marin"}
     assert subentry.title == "Front door"
-    state = hass.states.get("conversation.front_door")
-    assert state is not None
-    assert state.attributes["supported_features"] == (
-        conversation.ConversationEntityFeature.LIVE
-    )
+    assert hass.states.get("live_conversation.front_door") is not None
 
 
 async def test_reauth(hass: HomeAssistant) -> None:

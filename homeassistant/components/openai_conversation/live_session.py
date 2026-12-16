@@ -29,7 +29,7 @@ from openai.types.realtime import (
     ResponseDoneEvent,
 )
 
-from homeassistant.components import conversation, tts
+from homeassistant.components import conversation, live_conversation, tts
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import llm
@@ -116,7 +116,7 @@ class OpenAILiveSession:
         hass: HomeAssistant,
         chat_log: conversation.ChatLog,
         agent_id: str,
-        session: conversation.LiveSession,
+        session: live_conversation.LiveSession,
         voice: str,
     ) -> None:
         """Initialize the session."""

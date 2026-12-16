@@ -17,7 +17,7 @@ import pytest
 from pytest_homeassistant.common import MockConfigEntry
 from websockets.exceptions import ConnectionClosedError
 
-from homeassistant.components import conversation
+from homeassistant.components import conversation, live_conversation
 from homeassistant.components.openai_conversation.const import (
     CONF_VOICE,
     DEFAULT_LIVE_NAME,
@@ -31,11 +31,9 @@ from homeassistant.config_entries import ConfigSubentry
 from homeassistant.const import CONF_LLM_HASS_API
 from homeassistant.core import Context, HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers import chat_session, intent, llm
+from homeassistant.helpers import chat_session, entity_registry as er, llm
 
-from . import create_message_item
-
-AGENT_ID = "conversation.openai_live"
+AGENT_ID = "live_conversation.openai_live"
 CONVERSATION_ID = "mock-conversation-id"
 INPUT_FORMAT = PcmFormat(sample_rate=16000, sample_width=2, channels=1)
 OUTPUT_FORMAT = PcmFormat(sample_rate=24000, sample_width=2, channels=1)
@@ -219,9 +217,9 @@ def audio_output(audio_input: MockAudioInput) -> Mock:
 @pytest.fixture
 def live_session(
     audio_input: MockAudioInput, audio_output: Mock
-) -> conversation.LiveSession:
+) -> live_conversation.LiveSession:
     """Return a live session."""
-    return conversation.LiveSession(
+    return live_conversation.LiveSession(
         context=Context(),
         conversation_id=CONVERSATION_ID,
         device_id=None,
@@ -408,13 +406,28 @@ def _error(message: str, event_id: str | None = None) -> dict[str, Any]:
 
 
 @pytest.mark.usefixtures("mock_init_live_component")
+async def test_entity(hass: HomeAssistant, entity_registry: er.EntityRegistry) -> None:
+    """Test a live subentry has a live conversation entity and no other entity."""
+    entries = [
+        entry
+        for entry in entity_registry.entities.values()
+        if entry.config_subentry_id == "ulid-live"
+    ]
+    assert [(entry.entity_id, entry.unique_id) for entry in entries] == [
+        (AGENT_ID, "ulid-live")
+    ]
+    assert live_conversation.async_get_live_conversation_entity(hass, AGENT_ID)
+    assert conversation.async_get_agent_info(hass, AGENT_ID) is None
+
+
+@pytest.mark.usefixtures("mock_init_live_component")
 @pytest.mark.parametrize("live_subentry_data", [RECOMMENDED_LIVE_OPTIONS])
 async def test_speech_in_both_directions(
     hass: HomeAssistant,
     chat_log: conversation.ChatLog,
     mock_connection: MockRealtimeConnection,
     mock_connect: MagicMock,
-    live_session: conversation.LiveSession,
+    live_session: live_conversation.LiveSession,
     audio_input: MockAudioInput,
     audio_output: Mock,
 ) -> None:
@@ -428,7 +441,7 @@ async def test_speech_in_both_directions(
     live_session.extra_system_prompt = "The user is at the front door."
     user_audio = bytes(range(256)) * 25
 
-    task = hass.async_create_task(conversation.async_converse_live(hass, live_session))
+    task = hass.async_create_task(live_conversation.async_converse(hass, live_session))
     audio_input.send(user_audio[:3200])
     audio_input.send(user_audio[3200:])
     mock_connection.receive(
@@ -459,7 +472,7 @@ async def test_speech_in_both_directions(
     )
     config = mock_connection.session.update.call_args.kwargs["session"]
     instructions = config.pop("instructions")
-    assert conversation.LIVE_SESSION_PROMPT in instructions
+    assert live_conversation.LIVE_SESSION_PROMPT in instructions
     assert "The user is at the front door." in instructions
     tools = config.pop("tools")
     assert "hang_up" in [tool["name"] for tool in tools]
@@ -533,14 +546,14 @@ async def test_start_message(
     hass: HomeAssistant,
     chat_log: conversation.ChatLog,
     mock_connection: MockRealtimeConnection,
-    live_session: conversation.LiveSession,
+    live_session: live_conversation.LiveSession,
     audio_input: MockAudioInput,
     audio_output: Mock,
 ) -> None:
     """Test the model says the start message before the user speaks."""
     live_session.start_message = "Hello, you are at the front door."
 
-    task = hass.async_create_task(conversation.async_converse_live(hass, live_session))
+    task = hass.async_create_task(live_conversation.async_converse(hass, live_session))
     await _async_wait_for(lambda: mock_connection.response.create.await_count == 1)
     mock_connection.receive(
         _response_created("resp_1"),
@@ -610,7 +623,7 @@ async def test_interrupt(
     hass: HomeAssistant,
     chat_log: conversation.ChatLog,
     mock_connection: MockRealtimeConnection,
-    live_session: conversation.LiveSession,
+    live_session: live_conversation.LiveSession,
     audio_input: MockAudioInput,
     audio_output: Mock,
     dropped: int,
@@ -622,7 +635,7 @@ async def test_interrupt(
     half_second = bytes(24000)
     one_second = bytes(48000)
 
-    task = hass.async_create_task(conversation.async_converse_live(hass, live_session))
+    task = hass.async_create_task(live_conversation.async_converse(hass, live_session))
     mock_connection.receive(
         _committed("user_1"),
         _user_transcript("user_1", "Tell me a story."),
@@ -676,14 +689,14 @@ async def test_interrupt_after_response(
     hass: HomeAssistant,
     chat_log: conversation.ChatLog,
     mock_connection: MockRealtimeConnection,
-    live_session: conversation.LiveSession,
+    live_session: live_conversation.LiveSession,
     audio_input: MockAudioInput,
     audio_output: Mock,
 ) -> None:
     """Test the user talks over speech of a response that the model ended."""
     audio_output.async_clear.return_value = 12000
 
-    task = hass.async_create_task(conversation.async_converse_live(hass, live_session))
+    task = hass.async_create_task(live_conversation.async_converse(hass, live_session))
     mock_connection.receive(
         _committed("user_1"),
         _user_transcript("user_1", "Tell me a story."),
@@ -719,7 +732,7 @@ async def test_tool_call(
     hass: HomeAssistant,
     chat_log: conversation.ChatLog,
     mock_connection: MockRealtimeConnection,
-    live_session: conversation.LiveSession,
+    live_session: live_conversation.LiveSession,
     audio_input: MockAudioInput,
     audio_output: Mock,
 ) -> None:
@@ -729,10 +742,10 @@ async def test_tool_call(
         id="doorbell",
         name="Doorbell",
         api_prompt="You answer the door.",
-        tools=[conversation.LiveHangUpTool(audio_output), WeatherTool()],
+        tools=[live_conversation.LiveHangUpTool(audio_output), WeatherTool()],
     )
 
-    task = hass.async_create_task(conversation.async_converse_live(hass, live_session))
+    task = hass.async_create_task(live_conversation.async_converse(hass, live_session))
     mock_connection.receive(
         _committed("user_1"),
         _user_transcript("user_1", "What is the weather in Paris?"),
@@ -782,7 +795,7 @@ async def test_user_speaks_during_tool_call(
     hass: HomeAssistant,
     chat_log: conversation.ChatLog,
     mock_connection: MockRealtimeConnection,
-    live_session: conversation.LiveSession,
+    live_session: live_conversation.LiveSession,
     audio_input: MockAudioInput,
     audio_output: Mock,
 ) -> None:
@@ -794,10 +807,10 @@ async def test_user_speaks_during_tool_call(
         id="doorbell",
         name="Doorbell",
         api_prompt="You answer the door.",
-        tools=[conversation.LiveHangUpTool(audio_output), tool],
+        tools=[live_conversation.LiveHangUpTool(audio_output), tool],
     )
 
-    task = hass.async_create_task(conversation.async_converse_live(hass, live_session))
+    task = hass.async_create_task(live_conversation.async_converse(hass, live_session))
     mock_connection.receive(
         _committed("user_1"),
         _user_transcript("user_1", "What is the weather in Paris?"),
@@ -839,7 +852,7 @@ async def test_system_message(
     hass: HomeAssistant,
     chat_log: conversation.ChatLog,
     mock_connection: MockRealtimeConnection,
-    live_session: conversation.LiveSession,
+    live_session: live_conversation.LiveSession,
     audio_input: MockAudioInput,
     audio_output: Mock,
 ) -> None:
@@ -851,7 +864,7 @@ async def test_system_message(
             yield await messages.get()
 
     live_session.system_messages = async_system_messages()
-    task = hass.async_create_task(conversation.async_converse_live(hass, live_session))
+    task = hass.async_create_task(live_conversation.async_converse(hass, live_session))
     messages.put_nowait("Nobody spoke.")
     await _async_wait_for(lambda: mock_connection.response.create.await_count == 1)
     mock_connection.receive(
@@ -892,11 +905,11 @@ async def test_hang_up_after_goodbye(
     hass: HomeAssistant,
     chat_log: conversation.ChatLog,
     mock_connection: MockRealtimeConnection,
-    live_session: conversation.LiveSession,
+    live_session: live_conversation.LiveSession,
     audio_output: Mock,
 ) -> None:
     """Test the model says goodbye and hangs up in one response."""
-    task = hass.async_create_task(conversation.async_converse_live(hass, live_session))
+    task = hass.async_create_task(live_conversation.async_converse(hass, live_session))
     mock_connection.receive(
         _committed("user_1"),
         _user_transcript("user_1", "Bye."),
@@ -951,7 +964,7 @@ async def test_hang_up_after_goodbye(
 async def test_hang_up_before_input_ends(
     hass: HomeAssistant,
     mock_connection: MockRealtimeConnection,
-    live_session: conversation.LiveSession,
+    live_session: live_conversation.LiveSession,
     audio_input: MockAudioInput,
     audio_output: Mock,
     output: tuple[dict[str, Any], ...],
@@ -966,7 +979,7 @@ async def test_hang_up_before_input_ends(
         audio_output.hung_up = True
 
     audio_output.async_hang_up.side_effect = hang_up
-    task = hass.async_create_task(conversation.async_converse_live(hass, live_session))
+    task = hass.async_create_task(live_conversation.async_converse(hass, live_session))
     mock_connection.receive(
         _committed("user_1"),
         _user_transcript("user_1", "What is 5 + 5?"),
@@ -992,11 +1005,11 @@ async def test_hang_up_without_speech(
     hass: HomeAssistant,
     chat_log: conversation.ChatLog,
     mock_connection: MockRealtimeConnection,
-    live_session: conversation.LiveSession,
+    live_session: live_conversation.LiveSession,
     audio_output: Mock,
 ) -> None:
     """Test the model hangs up before its last words. The session ends."""
-    task = hass.async_create_task(conversation.async_converse_live(hass, live_session))
+    task = hass.async_create_task(live_conversation.async_converse(hass, live_session))
     mock_connection.receive(
         _committed("user_1"),
         _user_transcript("user_1", "Bye."),
@@ -1021,14 +1034,14 @@ async def test_hang_up_without_speech(
 async def test_input_ends_without_speech(
     hass: HomeAssistant,
     mock_connection: MockRealtimeConnection,
-    live_session: conversation.LiveSession,
+    live_session: live_conversation.LiveSession,
     audio_input: MockAudioInput,
     audio_output: Mock,
 ) -> None:
     """Test the session ends when the audio of the user ends."""
     audio_input.end()
 
-    await conversation.async_converse_live(hass, live_session)
+    await live_conversation.async_converse(hass, live_session)
 
     audio_output.async_start.assert_called_once_with(OUTPUT_FORMAT)
     audio_output.async_write.assert_not_called()
@@ -1042,12 +1055,12 @@ async def test_input_ends_during_response(
     hass: HomeAssistant,
     chat_log: conversation.ChatLog,
     mock_connection: MockRealtimeConnection,
-    live_session: conversation.LiveSession,
+    live_session: live_conversation.LiveSession,
     audio_input: MockAudioInput,
     audio_output: Mock,
 ) -> None:
     """Test the session does not wait for a response that nobody hears."""
-    task = hass.async_create_task(conversation.async_converse_live(hass, live_session))
+    task = hass.async_create_task(live_conversation.async_converse(hass, live_session))
     mock_connection.receive(
         _committed("user_1"),
         _user_transcript("user_1", "Tell me a joke."),
@@ -1072,12 +1085,12 @@ async def test_input_ends_before_user_transcript(
     hass: HomeAssistant,
     chat_log: conversation.ChatLog,
     mock_connection: MockRealtimeConnection,
-    live_session: conversation.LiveSession,
+    live_session: live_conversation.LiveSession,
     audio_input: MockAudioInput,
     audio_output: Mock,
 ) -> None:
     """Test the session waits for the transcript of what the user said last."""
-    task = hass.async_create_task(conversation.async_converse_live(hass, live_session))
+    task = hass.async_create_task(live_conversation.async_converse(hass, live_session))
     mock_connection.receive(_committed("user_1"))
     await mock_connection.async_wait_received()
     audio_input.end()
@@ -1108,7 +1121,7 @@ async def test_input_ends_during_tool_call(
     hass: HomeAssistant,
     chat_log: conversation.ChatLog,
     mock_connection: MockRealtimeConnection,
-    live_session: conversation.LiveSession,
+    live_session: live_conversation.LiveSession,
     audio_input: MockAudioInput,
     audio_output: Mock,
 ) -> None:
@@ -1120,10 +1133,10 @@ async def test_input_ends_during_tool_call(
         id="doorbell",
         name="Doorbell",
         api_prompt="You answer the door.",
-        tools=[conversation.LiveHangUpTool(audio_output), tool],
+        tools=[live_conversation.LiveHangUpTool(audio_output), tool],
     )
 
-    task = hass.async_create_task(conversation.async_converse_live(hass, live_session))
+    task = hass.async_create_task(live_conversation.async_converse(hass, live_session))
     mock_connection.receive(
         _committed("user_1"),
         _user_transcript("user_1", "What is the weather in Paris?"),
@@ -1155,14 +1168,14 @@ async def test_late_user_transcript(
     hass: HomeAssistant,
     chat_log: conversation.ChatLog,
     mock_connection: MockRealtimeConnection,
-    live_session: conversation.LiveSession,
+    live_session: live_conversation.LiveSession,
     audio_input: MockAudioInput,
     audio_output: Mock,
 ) -> None:
     """Test the response does not wait forever for the transcript of the user."""
     with patch(f"{LIVE_SESSION}.TRANSCRIPT_TIMEOUT", 0):
         task = hass.async_create_task(
-            conversation.async_converse_live(hass, live_session)
+            live_conversation.async_converse(hass, live_session)
         )
         mock_connection.receive(
             _committed("user_1"),
@@ -1200,7 +1213,7 @@ async def test_late_user_transcript(
 async def test_connect_error(
     hass: HomeAssistant,
     mock_connection: MockRealtimeConnection,
-    live_session: conversation.LiveSession,
+    live_session: live_conversation.LiveSession,
     audio_output: Mock,
 ) -> None:
     """Test the API refuses the connection."""
@@ -1209,7 +1222,7 @@ async def test_connect_error(
     )
 
     with pytest.raises(HomeAssistantError, match="Error talking to OpenAI"):
-        await conversation.async_converse_live(hass, live_session)
+        await live_conversation.async_converse(hass, live_session)
 
     audio_output.async_start.assert_not_called()
 
@@ -1258,7 +1271,7 @@ async def test_connect_error(
 async def test_api_error(
     hass: HomeAssistant,
     mock_connection: MockRealtimeConnection,
-    live_session: conversation.LiveSession,
+    live_session: live_conversation.LiveSession,
     audio_input: MockAudioInput,
     events: list[dict[str, Any] | Exception | None],
     message: str,
@@ -1271,7 +1284,7 @@ async def test_api_error(
             mock_connection.receive(event)
 
     with pytest.raises(HomeAssistantError, match=f"^{message}$"):
-        await conversation.async_converse_live(hass, live_session)
+        await live_conversation.async_converse(hass, live_session)
 
     # The entity does not wait until the connection is closed
     await _async_wait_for(lambda: mock_connection.closed)
@@ -1284,13 +1297,13 @@ async def test_recoverable_api_error(
     hass: HomeAssistant,
     chat_log: conversation.ChatLog,
     mock_connection: MockRealtimeConnection,
-    live_session: conversation.LiveSession,
+    live_session: live_conversation.LiveSession,
     audio_input: MockAudioInput,
     audio_output: Mock,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Test the session continues after an error that the API recovers from."""
-    task = hass.async_create_task(conversation.async_converse_live(hass, live_session))
+    task = hass.async_create_task(live_conversation.async_converse(hass, live_session))
     mock_connection.receive(
         _error("Audio content of 400ms is already shorter than 500ms"),
         _committed("user_1"),
@@ -1313,11 +1326,11 @@ async def test_cancel(
     hass: HomeAssistant,
     chat_log: conversation.ChatLog,
     mock_connection: MockRealtimeConnection,
-    live_session: conversation.LiveSession,
+    live_session: live_conversation.LiveSession,
     audio_output: Mock,
 ) -> None:
     """Test the caller cancels the session, which closes the connection at once."""
-    task = hass.async_create_task(conversation.async_converse_live(hass, live_session))
+    task = hass.async_create_task(live_conversation.async_converse(hass, live_session))
     mock_connection.receive(
         _committed("user_1"),
         _user_transcript("user_1", "Tell me a joke."),
@@ -1344,7 +1357,7 @@ async def test_cancel_during_tool_call(
     hass: HomeAssistant,
     chat_log: conversation.ChatLog,
     mock_connection: MockRealtimeConnection,
-    live_session: conversation.LiveSession,
+    live_session: live_conversation.LiveSession,
     audio_input: MockAudioInput,
     audio_output: Mock,
 ) -> None:
@@ -1356,10 +1369,10 @@ async def test_cancel_during_tool_call(
         id="doorbell",
         name="Doorbell",
         api_prompt="You answer the door.",
-        tools=[conversation.LiveHangUpTool(audio_output), tool],
+        tools=[live_conversation.LiveHangUpTool(audio_output), tool],
     )
 
-    task = hass.async_create_task(conversation.async_converse_live(hass, live_session))
+    task = hass.async_create_task(live_conversation.async_converse(hass, live_session))
     mock_connection.receive(
         _committed("user_1"),
         _user_transcript("user_1", "What is the weather in Paris?"),
@@ -1395,11 +1408,11 @@ async def test_cancel_during_tool_call(
 async def test_unknown_llm_api(
     hass: HomeAssistant,
     mock_connect: MagicMock,
-    live_session: conversation.LiveSession,
+    live_session: live_conversation.LiveSession,
 ) -> None:
     """Test an LLM API that the user selected and that no longer exists."""
     with pytest.raises(HomeAssistantError, match="gone"):
-        await conversation.async_converse_live(hass, live_session)
+        await live_conversation.async_converse(hass, live_session)
 
     mock_connect.assert_not_called()
 
@@ -1408,47 +1421,12 @@ async def test_unknown_llm_api(
 async def test_unsupported_input_format(
     hass: HomeAssistant,
     mock_connect: MagicMock,
-    live_session: conversation.LiveSession,
+    live_session: live_conversation.LiveSession,
 ) -> None:
     """Test audio of the user that the entity cannot convert."""
     live_session.input_format = PcmFormat(sample_rate=16000, sample_width=1, channels=1)
 
     with pytest.raises(HomeAssistantError, match="16-bit mono PCM"):
-        await conversation.async_converse_live(hass, live_session)
+        await live_conversation.async_converse(hass, live_session)
 
-    mock_connect.assert_not_called()
-
-
-@pytest.mark.usefixtures("mock_init_live_component")
-@pytest.mark.parametrize(
-    ("live_subentry_data", "supported_features"),
-    [
-        ({}, conversation.ConversationEntityFeature.LIVE),
-        (
-            {CONF_LLM_HASS_API: [llm.LLM_API_ASSIST]},
-            conversation.ConversationEntityFeature.LIVE
-            | conversation.ConversationEntityFeature.CONTROL,
-        ),
-    ],
-)
-async def test_text_input(
-    hass: HomeAssistant,
-    mock_create_stream: AsyncMock,
-    mock_connect: MagicMock,
-    supported_features: conversation.ConversationEntityFeature,
-) -> None:
-    """Test the entity answers text without a live session."""
-    state = hass.states.get(AGENT_ID)
-    assert state is not None
-    assert state.attributes["supported_features"] == supported_features
-    mock_create_stream.return_value = [
-        create_message_item(id="msg_A", text="Hello, how can I help?", output_index=0)
-    ]
-
-    result = await conversation.async_converse(
-        hass, "hello", None, Context(), agent_id=AGENT_ID
-    )
-
-    assert result.response.response_type is intent.IntentResponseType.ACTION_DONE
-    assert result.response.speech["plain"]["speech"] == "Hello, how can I help?"
     mock_connect.assert_not_called()
