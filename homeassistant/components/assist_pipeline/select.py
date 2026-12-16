@@ -12,10 +12,8 @@ from homeassistant.helpers import collection, entity_registry as er, restore_sta
 from homeassistant.helpers.event import TrackStates, async_track_state_change_filtered
 
 from .const import OPTION_PREFERRED
-from .pipeline import (
-    async_get_conversation_entity_pipelines,
-    async_get_live_conversation_entity_pipelines,
-)
+from .live_session import async_is_live_conversation_entity
+from .pipeline import async_get_conversation_entity_pipelines
 from .runtime import KEY_ASSIST_PIPELINE, AssistDevice
 from .vad import VadSensitivity
 
@@ -27,22 +25,29 @@ def indexed_select_key(key: str, index: int) -> str:
 
 @callback
 def _pipeline_names(hass: HomeAssistant) -> dict[str, str]:
-    """Return the name of each pipeline that a select can choose, by ID.
+    """Return the name of each assistant that a select can choose, by ID.
 
     The stored pipelines come first. A conversation entity that hears and
-    speaks itself and a live conversation entity follow, unless their name is
-    already in use.
+    speaks itself follows, as a pipeline, and then a live conversation entity.
+    An entity is left out when its name is already in use.
     """
     pipeline_store = hass.data[KEY_ASSIST_PIPELINE].pipeline_store
     names = {item.id: item.name for item in pipeline_store.async_items()}
     used_names = set(names.values())
-    for pipeline in (
-        *async_get_conversation_entity_pipelines(hass),
-        *async_get_live_conversation_entity_pipelines(hass),
-    ):
+    for pipeline in async_get_conversation_entity_pipelines(hass):
         if pipeline.name not in used_names:
             names[pipeline.id] = pipeline.name
             used_names.add(pipeline.name)
+    for state in sorted(
+        hass.states.async_all(live_conversation.DOMAIN), key=lambda state: state.name
+    ):
+        # An entity that is not loaded keeps a state
+        if (
+            async_is_live_conversation_entity(hass, state.entity_id)
+            and state.name not in used_names
+        ):
+            names[state.entity_id] = state.name
+            used_names.add(state.name)
     return names
 
 
