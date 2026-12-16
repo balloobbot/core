@@ -4327,4 +4327,4 @@ async def test_double_press(
     assert [kwargs["live"] for kwargs in pipeline_kwargs] == [True, False]
     # A live session from a double press stays open for more than one command
     assert pipeline_kwargs[0]["conversation_extra_system_prompt"] is None
-    assert pipeline_kwargs[0]["live_listening_message"] is None
+    assert pipeline_kwargs[0]["live_single_command"] is False

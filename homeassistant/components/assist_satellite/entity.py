@@ -72,15 +72,6 @@ LIVE_SINGLE_COMMAND_PROMPT = (
     "your answer."
 )
 
-# System message for the live conversation entity when the user says nothing at the
-# start of a live session that is for one command
-LIVE_LISTENING_MESSAGE = (
-    "The user started a new session now and did not speak yet. "
-    'Say only "Hm?" as a short question with a rising tone, as a person does '
-    "who waits to hear what someone wants. "
-    "Do not call a tool. Then wait for the user."
-)
-
 
 class AssistSatelliteState(StrEnum):
     """Valid states of an Assist satellite entity."""
@@ -603,9 +594,8 @@ class AssistSatelliteEntity(entity.Entity):
         # Consume system prompt in first pipeline
         extra_system_prompt = self._extra_system_prompt
         self._extra_system_prompt = None
-        live_listening_message: str | None = None
-        if live and live_single_command:
-            live_listening_message = LIVE_LISTENING_MESSAGE
+        live_single_command = live and live_single_command
+        if live_single_command:
             if extra_system_prompt is None:
                 extra_system_prompt = LIVE_SINGLE_COMMAND_PROMPT
             # The live conversation entity takes no turn while the user is silent
@@ -698,7 +688,7 @@ class AssistSatelliteEntity(entity.Entity):
                         conversation_extra_system_prompt=extra_system_prompt,
                         live=live,
                         live_start_message=live_start_message,
-                        live_listening_message=live_listening_message,
+                        live_single_command=live_single_command,
                     ),
                     f"{self.entity_id}_pipeline",
                 )
