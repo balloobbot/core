@@ -15,12 +15,7 @@ from homeassistant.helpers import config_validation as cv, frame, intent
 from homeassistant.helpers.entity_component import EntityComponent
 from homeassistant.helpers.typing import ConfigType
 
-from .agent_manager import (
-    async_converse,
-    async_converse_live,
-    async_get_agent,
-    get_agent_manager,
-)
+from .agent_manager import async_converse, async_get_agent, get_agent_manager
 from .chat_log import (
     AssistantContent,
     AssistantContentDeltaDict,
@@ -46,11 +41,6 @@ from .const import (
 from .default_agent import async_setup_default_agent
 from .entity import ConversationEntity
 from .http import async_setup as async_setup_conversation_http
-from .live_session import (
-    LIVE_SESSION_CLOSE_TIMEOUT,
-    LIVE_SESSION_PROMPT,
-    LiveHangUpTool,
-)
 from .models import (
     AbstractConversationAgent,
     AgentInfo,
@@ -58,8 +48,6 @@ from .models import (
     ConversationAudioOutput,
     ConversationInput,
     ConversationResult,
-    LiveAudioOutput,
-    LiveSession,
 )
 from .services import async_setup_services
 from .trace import ConversationTraceEventType, async_conversation_trace_append
@@ -68,8 +56,6 @@ from .util import async_get_result_from_chat_log, get_config_intents
 __all__ = [
     "DOMAIN",
     "HOME_ASSISTANT_AGENT",
-    "LIVE_SESSION_CLOSE_TIMEOUT",
-    "LIVE_SESSION_PROMPT",
     "AbstractConversationAgent",
     "AgentInfo",
     "AssistantContent",
@@ -88,16 +74,12 @@ __all__ = [
     "ConversationServiceArgument",
     "ConversationTraceEventType",
     "ConverseError",
-    "LiveAudioOutput",
-    "LiveHangUpTool",
-    "LiveSession",
     "SystemContent",
     "ToolResultContent",
     "ToolResultContentDeltaDict",
     "UserContent",
     "async_conversation_trace_append",
     "async_converse",
-    "async_converse_live",
     "async_get_agent",
     "async_get_agent_info",
     "async_get_chat_log",
@@ -219,7 +201,6 @@ def async_get_agent_info(
             supports_streaming=agent.supports_streaming,
             supports_audio_input=ConversationEntityFeature.AUDIO_INPUT in features,
             supports_audio_output=ConversationEntityFeature.AUDIO_OUTPUT in features,
-            supports_live=ConversationEntityFeature.LIVE in features,
         )
 
     manager = get_agent_manager(hass)

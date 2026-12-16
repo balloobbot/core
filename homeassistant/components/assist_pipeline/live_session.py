@@ -1,4 +1,4 @@
-"""Assist pipeline processor for live sessions with a conversation entity."""
+"""Assist pipeline processor for live sessions with a live conversation entity."""
 
 import asyncio
 from collections.abc import AsyncGenerator, AsyncIterable, Callable
@@ -6,7 +6,7 @@ from contextlib import aclosing, suppress
 import logging
 from typing import TYPE_CHECKING
 
-from homeassistant.components import conversation, tts
+from homeassistant.components import conversation, live_conversation, tts
 from homeassistant.core import callback
 from homeassistant.helpers import chat_session
 
@@ -176,7 +176,7 @@ class _PacedAudioOutput:
 
 
 class _LiveSessionProcessor:
-    """Process a run that is one live session with a conversation entity.
+    """Process a run that is one live session with a live conversation entity.
 
     The audio of the user and the audio of the entity stay open until the
     entity hangs up or the user closes the connection.
@@ -237,7 +237,7 @@ class _LiveSessionProcessor:
             raise PipelineRunValidationError(
                 "the pipeline does not support live sessions"
             )
-        # The ID of the pipeline of a conversation entity is the entity ID
+        # The ID of the pipeline of a live conversation entity is the entity ID
         self._agent_id = pipeline_id
         validate_audio_input(request)
 
@@ -268,7 +268,7 @@ class _LiveSessionProcessor:
 
         self.host.start_debug_recording(f"01_live_input-{self._agent_id}")
         self._output = _PacedAudioOutput(self.response_audio, self._async_hang_up)
-        session = conversation.LiveSession(
+        session = live_conversation.LiveSession(
             context=self.host.context,
             conversation_id=request.session.conversation_id,
             device_id=self.host.device_id,
@@ -315,12 +315,12 @@ class _LiveSessionProcessor:
                 try:
                     async with asyncio.timeout(None) as close_timeout:
                         self._close_timeout = close_timeout
-                        await conversation.async_converse_live(self.host.hass, session)
+                        await live_conversation.async_converse(self.host.hass, session)
                 except TimeoutError:
                     if not close_timeout.expired():
                         raise
                     _LOGGER.debug(
-                        "Conversation entity %s did not return after the user "
+                        "Live conversation entity %s did not return after the user "
                         "closed the live session",
                         self._agent_id,
                     )
@@ -364,7 +364,7 @@ class _LiveSessionProcessor:
         if self._close_timeout is not None:
             self._close_timeout.reschedule(
                 asyncio.get_running_loop().time()
-                + conversation.LIVE_SESSION_CLOSE_TIMEOUT
+                + live_conversation.LIVE_SESSION_CLOSE_TIMEOUT
             )
 
     @callback

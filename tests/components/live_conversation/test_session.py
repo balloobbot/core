@@ -5,7 +5,7 @@ from unittest.mock import Mock
 
 import probatio
 
-from homeassistant.components import conversation, tts
+from homeassistant.components import live_conversation, tts
 from homeassistant.core import Context, HomeAssistant
 from homeassistant.helpers import llm
 
@@ -15,16 +15,16 @@ async def _audio() -> AsyncGenerator[bytes]:
 
 
 def _session(
-    audio_output: conversation.LiveAudioOutput, llm_api: llm.API | None = None
-) -> conversation.LiveSession:
+    audio_output: live_conversation.LiveAudioOutput, llm_api: llm.API | None = None
+) -> live_conversation.LiveSession:
     """Return a live session."""
-    return conversation.LiveSession(
+    return live_conversation.LiveSession(
         context=Context(),
         conversation_id=None,
         device_id=None,
         satellite_id=None,
         language="en",
-        agent_id="conversation.test",
+        agent_id="live_conversation.test",
         input_format=tts.PcmFormat(sample_rate=16000, sample_width=2, channels=1),
         audio_input=_audio(),
         audio_output=audio_output,
@@ -41,7 +41,10 @@ async def test_default_llm_api(hass: HomeAssistant) -> None:
     assert session.get_llm_api(hass) is llm_api
     assert llm_api.id != _session(audio_output).get_llm_api(hass).id
 
-    instance = await llm_api.async_get_api_instance(session.as_llm_context("test"))
+    llm_context = session.as_llm_context("test")
+    # The entities that are exposed to Assist
+    assert llm_context.assistant == "conversation"
+    instance = await llm_api.async_get_api_instance(llm_context)
     assert [tool.name for tool in instance.tools] == ["hang_up"]
     assert "live voice call" in instance.api_prompt
 
@@ -74,8 +77,8 @@ async def test_llm_api_of_caller(hass: HomeAssistant) -> None:
         hass=hass,
         id="doorbell",
         name="Doorbell",
-        api_prompt=conversation.LIVE_SESSION_PROMPT,
-        tools=[conversation.LiveHangUpTool(audio_output), SnapshotTool()],
+        api_prompt=live_conversation.LIVE_SESSION_PROMPT,
+        tools=[live_conversation.LiveHangUpTool(audio_output), SnapshotTool()],
     )
     session = _session(audio_output, caller_api)
 

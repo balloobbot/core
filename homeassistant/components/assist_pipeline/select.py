@@ -4,7 +4,7 @@ from collections.abc import Iterable
 from dataclasses import replace
 from typing import override
 
-from homeassistant.components import conversation
+from homeassistant.components import conversation, live_conversation
 from homeassistant.components.select import SelectEntity, SelectEntityDescription
 from homeassistant.const import EntityCategory, Platform
 from homeassistant.core import Event, EventStateChangedData, HomeAssistant, callback
@@ -12,7 +12,10 @@ from homeassistant.helpers import collection, entity_registry as er, restore_sta
 from homeassistant.helpers.event import TrackStates, async_track_state_change_filtered
 
 from .const import OPTION_PREFERRED
-from .pipeline import async_get_conversation_entity_pipelines
+from .pipeline import (
+    async_get_conversation_entity_pipelines,
+    async_get_live_conversation_entity_pipelines,
+)
 from .runtime import KEY_ASSIST_PIPELINE, AssistDevice
 from .vad import VadSensitivity
 
@@ -27,12 +30,16 @@ def _pipeline_names(hass: HomeAssistant) -> dict[str, str]:
     """Return the name of each pipeline that a select can choose, by ID.
 
     The stored pipelines come first. A conversation entity that hears and
-    speaks itself follows, unless its name is already in use.
+    speaks itself and a live conversation entity follow, unless their name is
+    already in use.
     """
     pipeline_store = hass.data[KEY_ASSIST_PIPELINE].pipeline_store
     names = {item.id: item.name for item in pipeline_store.async_items()}
     used_names = set(names.values())
-    for pipeline in async_get_conversation_entity_pipelines(hass):
+    for pipeline in (
+        *async_get_conversation_entity_pipelines(hass),
+        *async_get_live_conversation_entity_pipelines(hass),
+    ):
         if pipeline.name not in used_names:
             names[pipeline.id] = pipeline.name
             used_names.add(pipeline.name)
@@ -139,7 +146,9 @@ class AssistPipelineSelect(SelectEntity, restore_state.RestoreEntity):
         self.async_on_remove(
             async_track_state_change_filtered(
                 self.hass,
-                TrackStates(False, set(), {conversation.DOMAIN}),
+                TrackStates(
+                    False, set(), {conversation.DOMAIN, live_conversation.DOMAIN}
+                ),
                 self._conversation_entity_updated,
             ).async_remove
         )
@@ -217,7 +226,9 @@ class AssistPipelineSelect(SelectEntity, restore_state.RestoreEntity):
         # runs.
         if not (
             self._pipeline_id is not None
-            and self._pipeline_id.startswith(f"{conversation.DOMAIN}.")
+            and self._pipeline_id.startswith(
+                (f"{conversation.DOMAIN}.", f"{live_conversation.DOMAIN}.")
+            )
             and er.async_get(self.hass).async_get(self._pipeline_id)
         ):
             self._pipeline_id = None
