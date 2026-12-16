@@ -1,7 +1,7 @@
 """Test the Assist Satellite entity."""
 
 import asyncio
-from collections.abc import Generator
+from collections.abc import AsyncGenerator, Generator
 from dataclasses import asdict
 from unittest.mock import Mock, patch
 
@@ -43,6 +43,11 @@ from homeassistant.exceptions import (
 from . import ENTITY_ID
 from .conftest import MockAssistSatellite
 
+from tests.components.live_conversation.common import (
+    LIVE_AGENT_ID,
+    MockLiveConversationEntity,
+    async_setup_live_agent,
+)
 from tests.components.tts.common import MockResultStream
 
 
@@ -1382,7 +1387,7 @@ def _chat_log_delta(**delta: str) -> PipelineEvent:
 async def test_ask_question_live_session(
     hass: HomeAssistant, init_components: ConfigEntry, live_entity: MockAssistSatellite
 ) -> None:
-    """Test that the conversation entity asks the question in a live session."""
+    """Test that the live conversation entity asks the question in a live session."""
     live_sessions: list[tuple[str | None, str | None]] = []
 
     async def async_start_live_session(start_message: str | None) -> None:
@@ -1531,7 +1536,7 @@ async def test_ask_question_live_run_keeps_stages(
 async def test_start_conversation_live_session(
     hass: HomeAssistant, init_components: ConfigEntry, live_entity: MockAssistSatellite
 ) -> None:
-    """Test that the conversation entity says the start message in a live session."""
+    """Test that the live conversation entity says the start message in a live session."""
     live_sessions: list[tuple[str | None, str | None]] = []
 
     async def async_start_live_session(start_message: str | None) -> None:
@@ -1557,3 +1562,68 @@ async def test_start_conversation_live_session(
 
     assert live_sessions == [("The laundry is done.", "The user is in the kitchen.")]
     assert not live_entity.start_conversations
+
+
+@pytest.mark.parametrize(
+    ("service", "service_data"),
+    [
+        ("start_conversation", {"start_message": "The laundry is done."}),
+        ("start_conversation", {"start_media_id": "media-source://given"}),
+        ("ask_question", {"question": "Is the door open?"}),
+        ("ask_question", {"question_media_id": "media-source://given"}),
+    ],
+)
+async def test_live_pipeline_without_live_session_feature(
+    hass: HomeAssistant,
+    init_components: ConfigEntry,
+    entity: MockAssistSatellite,
+    service: str,
+    service_data: dict[str, str],
+) -> None:
+    """Test a live pipeline on a satellite that does not support live sessions."""
+    await async_update_pipeline(
+        hass, async_get_pipeline(hass), conversation_engine="conversation.some_llm"
+    )
+
+    with (
+        patch(
+            "homeassistant.components.assist_satellite.entity.async_pipeline_supports_live",
+            return_value=True,
+        ),
+        pytest.raises(ServiceValidationError) as err,
+    ):
+        await hass.services.async_call(
+            DOMAIN,
+            service,
+            {"entity_id": ENTITY_ID, **service_data},
+            blocking=True,
+            return_response=service == "ask_question",
+        )
+
+    assert err.value.translation_key == "live_session_not_supported"
+    assert not entity.start_conversations
+    assert entity.state == AssistSatelliteState.IDLE
+
+
+async def test_run_not_live_on_live_pipeline(
+    hass: HomeAssistant, init_components: ConfigEntry, entity: MockAssistSatellite
+) -> None:
+    """Test a run that is not live on the pipeline of a live conversation entity."""
+    await async_setup_live_agent(hass, MockLiveConversationEntity())
+
+    async def audio_stream() -> AsyncGenerator[bytes]:
+        yield bytes(320)
+
+    with patch.object(entity, "_resolve_pipeline", return_value=LIVE_AGENT_ID):
+        await entity.async_accept_pipeline_from_satellite(audio_stream())
+
+    assert [event.type for event in entity.events] == [
+        PipelineEventType.RUN_START,
+        PipelineEventType.ERROR,
+        PipelineEventType.RUN_END,
+    ]
+    assert entity.events[1].data == {
+        "code": "live-session-required",
+        "message": "the pipeline only supports live sessions",
+    }
+    assert entity.state == AssistSatelliteState.IDLE

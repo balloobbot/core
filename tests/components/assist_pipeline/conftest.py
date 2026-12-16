@@ -1,12 +1,6 @@
 """Test fixtures for voice assistant."""
 
-from collections.abc import (
-    AsyncGenerator,
-    AsyncIterable,
-    Awaitable,
-    Callable,
-    Generator,
-)
+from collections.abc import AsyncGenerator, AsyncIterable, Generator
 from pathlib import Path
 from typing import Any, Literal
 from unittest.mock import AsyncMock, patch
@@ -38,6 +32,10 @@ from homeassistant.helpers import chat_session, device_registry as dr, intent
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.setup import async_setup_component
 
+from tests.components.live_conversation.common import (
+    MockLiveConversationEntity,
+    async_setup_live_agent,
+)
 from tests.components.stt.common import MockSTTProvider, MockSTTProviderEntity
 from tests.components.tts.common import MockTTSEntity, MockTTSProvider
 
@@ -208,10 +206,6 @@ class MockAudioConversationEntity(conversation.ConversationEntity):
         self.received_audio: list[bytes] = []
         self.response_audio: bytes | None = b"\x01\x02\x03\x04"
         self.response_text = _AGENT_RESPONSE
-        self.live_session_handler: (
-            Callable[[conversation.LiveSession, conversation.ChatLog], Awaitable[None]]
-            | None
-        ) = None
 
     @property
     def supported_languages(self) -> Literal["*"]:
@@ -257,13 +251,6 @@ class MockAudioConversationEntity(conversation.ConversationEntity):
         return conversation.ConversationResult(
             response=intent_response, conversation_id=chat_log.conversation_id
         )
-
-    async def async_handle_live_session(
-        self, session: conversation.LiveSession, chat_log: conversation.ChatLog
-    ) -> None:
-        """Hold a live session with the handler of the test."""
-        assert self.live_session_handler is not None
-        await self.live_session_handler(session, chat_log)
 
 
 class MockFlow(ConfigFlow):
@@ -509,6 +496,22 @@ async def init_audio_agent(
         await hass.async_block_till_done()
 
     assert hass.states.get(AUDIO_AGENT_ID)
+
+
+@pytest.fixture
+def mock_live_agent() -> MockLiveConversationEntity:
+    """Mock live conversation entity."""
+    return MockLiveConversationEntity()
+
+
+@pytest.fixture
+async def init_live_agent(
+    hass: HomeAssistant,
+    init_components,
+    mock_live_agent: MockLiveConversationEntity,
+) -> MockConfigEntry:
+    """Set up a live conversation entity."""
+    return await async_setup_live_agent(hass, mock_live_agent)
 
 
 @pytest.fixture

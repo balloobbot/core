@@ -73,6 +73,9 @@
     "invalid_entity_id": {
       "message": "Invalid Assist satellite entity ID: {entity_id}."
     },
+    "live_session_not_supported": {
+      "message": "The pipeline only supports live sessions, and the satellite does not support them."
+    },
     "no_answer": {
       "message": "No answer received from the satellite."
     },
