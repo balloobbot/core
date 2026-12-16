@@ -419,7 +419,7 @@ class AssistSatelliteEntity(entity.Entity):
 
     @callback
     def _async_starts_live_session(self) -> bool:
-        """Return whether a conversation with the satellite is a live session.
+        """Return whether the satellite starts a conversation as a live session.
 
         Raise if the pipeline only supports live sessions and the satellite
         does not support them.

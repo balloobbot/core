@@ -35,6 +35,7 @@ from homeassistant.components.assist_pipeline import (
     PipelineNotFound,
     PipelineStage,
     async_get_pipeline,
+    async_pipeline_supports_live,
     indexed_select_key,
 )
 from homeassistant.components.http import StaticPathConfig
@@ -790,8 +791,14 @@ class EsphomeAssistSatellite(
             live_request = request
             request.started.set()
 
+        # A run of a device without live sessions is not live. On a live
+        # pipeline, the device gets the error of the pipeline.
         live = start_stage == PipelineStage.STT and (
-            live_request is not None or self._async_starts_live_session()
+            live_request is not None
+            or (
+                bool(self._feature_flags & VoiceAssistantFeature.LIVE_SESSION)
+                and async_pipeline_supports_live(self.hass, self._resolve_pipeline())
+            )
         )
         self._live_session_open = live
         if live:

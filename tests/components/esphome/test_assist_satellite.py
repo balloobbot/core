@@ -75,6 +75,11 @@ from homeassistant.util.async_ import create_eager_task
 from .common import get_satellite_entity
 from .conftest import MockESPHomeDeviceType
 
+from tests.components.live_conversation.common import (
+    LIVE_AGENT_ID,
+    MockLiveConversationEntity,
+    async_setup_live_agent,
+)
 from tests.components.tts.common import MockResultStream
 
 
@@ -3796,6 +3801,19 @@ _LIVE_SESSION_WAV_OPTIONS = {
 }
 
 
+async def _async_select_live_pipeline(
+    hass: HomeAssistant, select_entity_id: str = "select.test_assistant"
+) -> None:
+    """Set up a live conversation entity and select its pipeline."""
+    await async_setup_live_agent(hass, MockLiveConversationEntity())
+    await hass.services.async_call(
+        SELECT_DOMAIN,
+        SelectService.SELECT_OPTION,
+        {TargetKey.ENTITY_ID: select_entity_id, "option": "Live Agent"},
+        blocking=True,
+    )
+
+
 def _mock_live_pipeline(
     pipeline_kwargs: list[dict[str, Any]], run_end: asyncio.Event | None = None
 ) -> Callable[..., Awaitable[None]]:
@@ -3832,7 +3850,7 @@ def _mock_live_pipeline(
 
 
 @pytest.mark.parametrize(
-    ("feature_flags", "pipeline_supports_live", "expected_live"),
+    ("feature_flags", "live_pipeline", "expected_live"),
     [
         (_LIVE_SESSION_FLAGS, True, True),
         (_LIVE_SESSION_FLAGS, False, False),
@@ -3844,7 +3862,7 @@ async def test_wake_word_live_session(
     mock_client: APIClient,
     mock_esphome_device: MockESPHomeDeviceType,
     feature_flags: VoiceAssistantFeature,
-    pipeline_supports_live: bool,
+    live_pipeline: bool,
     expected_live: bool,
 ) -> None:
     """Test a wake word starts a live session for one command."""
@@ -3860,17 +3878,13 @@ async def test_wake_word_live_session(
     assert bool(
         satellite.supported_features & AssistSatelliteEntityFeature.LIVE_SESSION
     ) is bool(feature_flags & VoiceAssistantFeature.LIVE_SESSION)
+    if live_pipeline:
+        await _async_select_live_pipeline(hass)
 
     pipeline_kwargs: list[dict[str, Any]] = []
-    with (
-        patch(
-            "homeassistant.components.assist_satellite.entity.async_pipeline_from_audio_stream",
-            new=_mock_live_pipeline(pipeline_kwargs),
-        ),
-        patch(
-            "homeassistant.components.assist_satellite.entity.async_pipeline_supports_live",
-            return_value=pipeline_supports_live,
-        ),
+    with patch(
+        "homeassistant.components.assist_satellite.entity.async_pipeline_from_audio_stream",
+        new=_mock_live_pipeline(pipeline_kwargs),
     ):
         await satellite.handle_pipeline_start(
             conversation_id="",
@@ -3882,6 +3896,7 @@ async def test_wake_word_live_session(
 
     assert len(pipeline_kwargs) == 1
     kwargs = pipeline_kwargs[0]
+    assert kwargs["pipeline_id"] == (LIVE_AGENT_ID if live_pipeline else None)
     assert kwargs["live"] is expected_live
     event_type, event_data = mock_client.send_voice_assistant_event.call_args_list[
         0
@@ -3912,6 +3927,48 @@ async def test_wake_word_live_session(
     assert satellite.tts_options[TextToSpeechCommonOption.PREFERRED_FORMAT] == "flac"
 
 
+async def test_live_pipeline_without_live_session(
+    hass: HomeAssistant,
+    mock_client: APIClient,
+    mock_esphome_device: MockESPHomeDeviceType,
+) -> None:
+    """Test a device without live sessions gets an error on a live pipeline."""
+    mock_device = await mock_esphome_device(
+        mock_client=mock_client,
+        device_info={
+            "voice_assistant_feature_flags": _LIVE_SESSION_FLAGS
+            & ~VoiceAssistantFeature.LIVE_SESSION
+        },
+    )
+    await hass.async_block_till_done()
+
+    satellite = get_satellite_entity(hass, mock_device.device_info.mac_address)
+    assert satellite is not None
+    await _async_select_live_pipeline(hass)
+
+    await satellite.handle_pipeline_start(
+        conversation_id="",
+        flags=0,
+        audio_settings=VoiceAssistantAudioSettings(),
+        wake_word_phrase="okay nabu",
+    )
+    await hass.async_block_till_done()
+
+    assert [
+        call.args for call in mock_client.send_voice_assistant_event.call_args_list
+    ] == [
+        (VoiceAssistantEventType.VOICE_ASSISTANT_RUN_START, {}),
+        (
+            VoiceAssistantEventType.VOICE_ASSISTANT_ERROR,
+            {
+                "code": "live-session-required",
+                "message": "the pipeline only supports live sessions",
+            },
+        ),
+        (VoiceAssistantEventType.VOICE_ASSISTANT_RUN_END, {}),
+    ]
+
+
 @pytest.mark.parametrize("end", ["stop", "disconnect", "new_run"])
 async def test_user_ends_live_session(
     hass: HomeAssistant,
@@ -3929,6 +3986,7 @@ async def test_user_ends_live_session(
 
     satellite = get_satellite_entity(hass, mock_device.device_info.mac_address)
     assert satellite is not None
+    await _async_select_live_pipeline(hass)
 
     results: list[str] = []
     audio_ended = asyncio.Event()
@@ -3947,15 +4005,9 @@ async def test_user_ends_live_session(
         results.append("audio ended")
         audio_ended.set()
 
-    with (
-        patch(
-            "homeassistant.components.assist_satellite.entity.async_pipeline_from_audio_stream",
-            new=async_pipeline_from_audio_stream,
-        ),
-        patch(
-            "homeassistant.components.assist_satellite.entity.async_pipeline_supports_live",
-            return_value=True,
-        ),
+    with patch(
+        "homeassistant.components.assist_satellite.entity.async_pipeline_from_audio_stream",
+        new=async_pipeline_from_audio_stream,
     ):
         await satellite.handle_pipeline_start(
             conversation_id="",
@@ -4001,6 +4053,7 @@ async def test_start_live_session(
 
     satellite = get_satellite_entity(hass, mock_device.device_info.mac_address)
     assert satellite is not None
+    await _async_select_live_pipeline(hass)
 
     pipeline_kwargs: list[dict[str, Any]] = []
     run_end = asyncio.Event()
@@ -4028,14 +4081,6 @@ async def test_start_live_session(
         patch(
             "homeassistant.components.assist_satellite.entity.async_pipeline_from_audio_stream",
             new=_mock_live_pipeline(pipeline_kwargs, run_end),
-        ),
-        patch(
-            "homeassistant.components.assist_satellite.entity.async_pipeline_supports_live",
-            return_value=True,
-        ),
-        patch(
-            "homeassistant.components.assist_satellite.entity.async_get_pipeline",
-            return_value=Mock(conversation_engine="conversation.live"),
         ),
         patch(
             "homeassistant.components.esphome.assist_satellite._LIVE_SESSION_START_RETRY_SEC",
@@ -4067,7 +4112,7 @@ async def test_start_live_session(
         async with asyncio.timeout(1):
             await service_call
 
-    # No media: the conversation entity says the start message
+    # No media: the live conversation entity says the start message
     assert announcements == [("", True), ("", True)]
     # The device gets the turns of the session
     assert [
@@ -4077,6 +4122,7 @@ async def test_start_live_session(
         (VoiceAssistantEventType.VOICE_ASSISTANT_TTS_START, {"text": "Goodbye"}),
     ]
     kwargs = pipeline_kwargs[0]
+    assert kwargs["pipeline_id"] == LIVE_AGENT_ID
     assert kwargs["live"] is True
     assert kwargs["live_start_message"] == "Hello"
     assert kwargs["conversation_extra_system_prompt"] is None
@@ -4099,6 +4145,7 @@ async def test_announce_ends_started_live_session(
 
     satellite = get_satellite_entity(hass, mock_device.device_info.mac_address)
     assert satellite is not None
+    await _async_select_live_pipeline(hass)
 
     pipeline_kwargs: list[dict[str, Any]] = []
     announcements: list[str] = []
@@ -4132,14 +4179,6 @@ async def test_announce_ends_started_live_session(
         patch(
             "homeassistant.components.assist_satellite.entity.async_pipeline_from_audio_stream",
             new=async_pipeline_from_audio_stream,
-        ),
-        patch(
-            "homeassistant.components.assist_satellite.entity.async_pipeline_supports_live",
-            return_value=True,
-        ),
-        patch(
-            "homeassistant.components.assist_satellite.entity.async_get_pipeline",
-            return_value=Mock(conversation_engine="conversation.live"),
         ),
         patch(
             "homeassistant.components.esphome.assist_satellite.async_create_proxy_url",
@@ -4227,24 +4266,6 @@ async def test_double_press(
     mock_esphome_device: MockESPHomeDeviceType,
 ) -> None:
     """Test a double press runs the pipeline of its own select."""
-    assert await async_setup_component(hass, "assist_pipeline", {})
-    pipeline_data = hass.data[KEY_ASSIST_PIPELINE]
-    pipeline = await pipeline_data.pipeline_store.async_create_item(
-        {
-            "name": "Double Press Pipeline",
-            "language": "en-US",
-            "conversation_engine": None,
-            "conversation_language": "en-US",
-            "tts_engine": None,
-            "tts_language": None,
-            "tts_voice": None,
-            "stt_engine": None,
-            "stt_language": None,
-            "wake_word_entity": None,
-            "wake_word_id": None,
-        }
-    )
-
     mock_device = await mock_esphome_device(
         mock_client=mock_client,
         entity_info=[_LIVE_SESSION_MEDIA_PLAYER],
@@ -4272,32 +4293,15 @@ async def test_double_press(
     await hass.async_block_till_done()
     assert mock_device.voice_assistant_double_press is True
 
-    await hass.services.async_call(
-        SELECT_DOMAIN,
-        SelectService.SELECT_OPTION,
-        {TargetKey.ENTITY_ID: select_entity_id, "option": "Double Press Pipeline"},
-        blocking=True,
-    )
+    await _async_select_live_pipeline(hass, select_entity_id)
 
     satellite = get_satellite_entity(hass, mock_device.device_info.mac_address)
     assert satellite is not None
 
     pipeline_kwargs: list[dict[str, Any]] = []
-    live_pipeline_ids: list[str | None] = []
-
-    def supports_live(hass: HomeAssistant, pipeline_id: str | None) -> bool:
-        live_pipeline_ids.append(pipeline_id)
-        return True
-
-    with (
-        patch(
-            "homeassistant.components.assist_satellite.entity.async_pipeline_from_audio_stream",
-            new=_mock_live_pipeline(pipeline_kwargs),
-        ),
-        patch(
-            "homeassistant.components.assist_satellite.entity.async_pipeline_supports_live",
-            new=supports_live,
-        ),
+    with patch(
+        "homeassistant.components.assist_satellite.entity.async_pipeline_from_audio_stream",
+        new=_mock_live_pipeline(pipeline_kwargs),
     ):
         await satellite.handle_pipeline_start(
             conversation_id="",
@@ -4316,12 +4320,11 @@ async def test_double_press(
         )
         await hass.async_block_till_done()
 
-    assert live_pipeline_ids == [pipeline.id, None]
-    assert [kwargs["pipeline_id"] for kwargs in pipeline_kwargs] == [pipeline.id, None]
+    assert [kwargs["pipeline_id"] for kwargs in pipeline_kwargs] == [
+        LIVE_AGENT_ID,
+        None,
+    ]
+    assert [kwargs["live"] for kwargs in pipeline_kwargs] == [True, False]
     # A live session from a double press stays open for more than one command
-    assert pipeline_kwargs[0]["live"] is True
     assert pipeline_kwargs[0]["conversation_extra_system_prompt"] is None
-    assert (
-        pipeline_kwargs[1]["conversation_extra_system_prompt"]
-        == assist_satellite.entity.LIVE_SINGLE_COMMAND_PROMPT
-    )
+    assert pipeline_kwargs[0]["live_listening_message"] is None
