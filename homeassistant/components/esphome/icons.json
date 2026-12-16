@@ -12,6 +12,9 @@
       "pipeline_2": {
         "default": "mdi:filter-outline"
       },
+      "pipeline_double_press": {
+        "default": "mdi:filter-outline"
+      },
       "vad_sensitivity": {
         "default": "mdi:volume-high"
       },

@@ -2,7 +2,7 @@
 
 from abc import abstractmethod
 import asyncio
-from collections.abc import AsyncIterable
+from collections.abc import AsyncGenerator, AsyncIterable
 import contextlib
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
@@ -40,6 +40,11 @@ _LOGGER = logging.getLogger(__name__)
 # Time that the user has to answer a question, in seconds
 ANSWER_TIMEOUT = 60
 
+# Seconds that a live session for one command waits for the first turn. The pipeline
+# ends a session in which nobody speaks. This limit is for a session with sound that
+# the live conversation entity takes no turn for. A first command can be long.
+LIVE_COMMAND_TIMEOUT = 60
+
 # Prompt for the live conversation entity that asks a question in a live session
 LIVE_ASK_QUESTION_PROMPT = (
     "You called the user to ask one question for an automation. "
@@ -49,6 +54,22 @@ LIVE_ASK_QUESTION_PROMPT = (
     "that you can call. Do not start another subject. "
     "When the user has answered, thank the user in a few words and then call "
     "the hang_up tool. The user does not have to say goodbye in this call."
+)
+
+# Prompt for the live conversation entity in a live session that is for one
+# command, such as a session that a wake word starts
+LIVE_SINGLE_COMMAND_PROMPT = (
+    "The user started this session with a wake word. Most times the user wants one "
+    "command or one quick answer. Answer in one or two short sentences. "
+    "When the command is done or the answer is complete, call the hang_up tool at "
+    "once: the user does not say goodbye, and you do not say goodbye. "
+    "Do not ask if there is something else. "
+    "Do not hang up when the user is not done: when the user says that more comes, "
+    'for example "Can I ask you a question?", when the user wants to talk or asks '
+    "you to stay, when you and the user are in a dialog, for example a game, and "
+    "when you ask the user something. "
+    "In all other cases, hang up: the user can still speak for a short time after "
+    "your answer."
 )
 
 
@@ -158,6 +179,8 @@ class AssistSatelliteEntity(entity.Entity):
     _pipeline_task: asyncio.Task | None = None
     _ask_question_future: asyncio.Future[str | None] | None = None
     _live_question_asked: bool = True
+    _live_turn_seen: bool = False
+    _live_conversation_start: object | None = None
 
     __assist_satellite_state = AssistSatelliteState.IDLE
 
@@ -351,8 +374,12 @@ class AssistSatelliteEntity(entity.Entity):
                     )
                 )
 
+        live_start: object | None = None
         try:
             if announcement is None:
+                # The satellite is busy until the live session starts. An
+                # announcement can then end the session, as it ends a pipeline.
+                live_start = self._live_conversation_start = object()
                 await self.async_start_live_session(start_message or None)
             else:
                 await self.async_start_conversation(announcement)
@@ -362,8 +389,11 @@ class AssistSatelliteEntity(entity.Entity):
             self._extra_system_prompt = None
             raise
         finally:
-            self._is_announcing = False
-            self._set_state(AssistSatelliteState.IDLE)
+            if announcement is not None or self._live_conversation_start is live_start:
+                # The live session did not start
+                self._live_conversation_start = None
+                self._is_announcing = False
+                self._set_state(AssistSatelliteState.IDLE)
 
     async def async_start_conversation(
         self, start_announcement: AssistSatelliteAnnouncement
@@ -545,12 +575,16 @@ class AssistSatelliteEntity(entity.Entity):
         wake_word_audio_ms: int | None = None,
         live: bool = False,
         live_start_message: str | None = None,
+        live_single_command: bool = False,
     ) -> None:
         """Triggers an Assist pipeline in Home Assistant from a satellite.
 
         A live run is one session: audio_stream and the response audio stay
         open until the live conversation entity hangs up or the stream ends.
         With live_start_message, the entity says that message first.
+        With live_single_command, the entity is told to hang up after the first
+        command of the user. When the user says nothing at the start, the
+        entity shows that it listens.
 
         silence_seconds in audio_settings is always taken from the satellite's
         VAD sensitivity.
@@ -560,6 +594,13 @@ class AssistSatelliteEntity(entity.Entity):
         # Consume system prompt in first pipeline
         extra_system_prompt = self._extra_system_prompt
         self._extra_system_prompt = None
+        live_single_command = live and live_single_command
+        if live_single_command:
+            if extra_system_prompt is None:
+                extra_system_prompt = LIVE_SINGLE_COMMAND_PROMPT
+            # The live conversation entity takes no turn while the user is silent
+            self._live_turn_seen = False
+            audio_stream = self._async_live_command_audio(audio_stream)
 
         if self._wake_word_intercept_future and start_stage in (
             PipelineStage.WAKE_WORD,
@@ -647,6 +688,7 @@ class AssistSatelliteEntity(entity.Entity):
                         conversation_extra_system_prompt=extra_system_prompt,
                         live=live,
                         live_start_message=live_start_message,
+                        live_single_command=live_single_command,
                     ),
                     f"{self.entity_id}_pipeline",
                 )
@@ -656,6 +698,16 @@ class AssistSatelliteEntity(entity.Entity):
                 await self._pipeline_task
             finally:
                 self._pipeline_task = None
+
+    async def _async_live_command_audio(
+        self, audio_stream: AsyncIterable[bytes]
+    ) -> AsyncGenerator[bytes]:
+        """Yield the audio of a live session, and end it when no turn comes."""
+        deadline = self.hass.loop.time() + LIVE_COMMAND_TIMEOUT
+        async for chunk in audio_stream:
+            if not self._live_turn_seen and self.hass.loop.time() > deadline:
+                return
+            yield chunk
 
     async def _cancel_running_pipeline(self) -> None:
         """Cancel the current pipeline if it's running."""
@@ -677,6 +729,9 @@ class AssistSatelliteEntity(entity.Entity):
             if event.data and event.data.get("live"):
                 # A live session has no stages
                 self._set_state(AssistSatelliteState.LISTENING)
+                if self._live_conversation_start is not None:
+                    self._live_conversation_start = None
+                    self._is_announcing = False
         elif event.type is PipelineEventType.WAKE_WORD_START:
             # Only return to idle if we're not currently responding.
             # The state will return to idle in tts_response_finished.
@@ -695,6 +750,7 @@ class AssistSatelliteEntity(entity.Entity):
                     event.data.get("stt_output", {}).get("text")
                 )
         elif event.type is PipelineEventType.CHAT_LOG_DELTA:
+            self._live_turn_seen = True
             # Intercepting text for ask question in a live session
             if (
                 (self._ask_question_future is not None)

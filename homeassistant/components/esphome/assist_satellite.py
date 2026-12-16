@@ -2,6 +2,7 @@
 
 import asyncio
 from collections.abc import AsyncIterable, Callable
+from dataclasses import dataclass, field
 from functools import partial
 import hashlib
 from itertools import chain
@@ -34,6 +35,7 @@ from homeassistant.components.assist_pipeline import (
     PipelineNotFound,
     PipelineStage,
     async_get_pipeline,
+    async_pipeline_supports_live,
     indexed_select_key,
 )
 from homeassistant.components.http import StaticPathConfig
@@ -41,6 +43,7 @@ from homeassistant.components.media_player import async_process_play_media_url
 from homeassistant.components.tts import TextToSpeechCommonOption
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.network import get_url
@@ -50,6 +53,7 @@ from homeassistant.util.hass_dict import HassKey
 from .const import (
     ASSIST_SATELLITE_KEY,
     DOMAIN,
+    DOUBLE_PRESS_PIPELINE_SELECT_KEY,
     TIMER_LIST_KEY,
     WAKE_WORD_SELECT_KEY,
     WAKE_WORDS_API_PATH,
@@ -108,6 +112,9 @@ _VOICE_ASSISTANT_EVENT_TYPES: EsphomeEnumMapper[
 _ANNOUNCEMENT_TIMEOUT_SEC = 5 * 60  # 5 minutes
 _AUDIO_BYTES_PER_MS = 32  # 16Khz 16-bit mono
 _CONFIG_TIMEOUT_SEC = 5
+_LIVE_SESSION_START_TIMEOUT_SEC = 10
+_LIVE_SESSION_START_ATTEMPTS = 3
+_LIVE_SESSION_START_RETRY_SEC = 0.3
 _WAKE_WORD_CONFIG_SCHEMA = probatio.Schema(
     {
         probatio.Required("type"): str,
@@ -118,6 +125,15 @@ _WAKE_WORD_CONFIG_SCHEMA = probatio.Schema(
 _DATA_WAKE_WORDS: HassKey[dict[str, VoiceAssistantExternalWakeWord]] = HassKey(
     "wake_word_cache"
 )
+
+
+@dataclass
+class _LiveSessionRequest:
+    """A live session that Home Assistant asked the device to start."""
+
+    start_message: str | None
+    started: asyncio.Event = field(default_factory=asyncio.Event)
+    ended: asyncio.Event = field(default_factory=asyncio.Event)
 
 
 async def async_setup_entry(
@@ -170,6 +186,9 @@ class EsphomeAssistSatellite(
         )
 
         self._active_pipeline_index = 0
+        self._double_press_run = False
+        self._live_session_request: _LiveSessionRequest | None = None
+        self._live_session_open = False
         self._active_audio_channel = 0
         self._audio_channel_fixed = False
         self._has_multi_channel_audio = False
@@ -214,6 +233,8 @@ class EsphomeAssistSatellite(
     @override
     def pipeline_entity_id(self) -> str | None:
         """Return the entity ID of the pipeline to use for the next conversation."""
+        if self._double_press_run:
+            return self._get_entity_id(DOUBLE_PRESS_PIPELINE_SELECT_KEY)
         return self.get_pipeline_entity(self._active_pipeline_index)
 
     def get_pipeline_entity(self, index: int) -> str | None:
@@ -307,6 +328,16 @@ class EsphomeAssistSatellite(
             for wake_word in config.active_wake_words
         )
 
+    @property
+    def _double_press_wanted(self) -> bool:
+        """Whether the pipeline select of the double press is enabled."""
+        if not (self._feature_flags & VoiceAssistantFeature.DOUBLE_PRESS) or not (
+            entity_id := self._get_entity_id(DOUBLE_PRESS_PIPELINE_SELECT_KEY)
+        ):
+            return False
+        entity_entry = er.async_get(self.hass).async_get(entity_id)
+        return entity_entry is not None and not entity_entry.disabled
+
     @callback
     def _async_subscribe_voice_assistant(self) -> None:
         """Tell the device how to talk to us, and whether to send pre-roll."""
@@ -319,6 +350,7 @@ class EsphomeAssistSatellite(
             handle_audio=self.handle_audio,
             handle_announcement_finished=self.handle_announcement_finished,
             wake_word_audio=self._wake_word_audio_subscribed,
+            double_press=self._double_press_wanted,
         )
 
     @callback
@@ -395,6 +427,11 @@ class EsphomeAssistSatellite(
                 assist_satellite.AssistSatelliteEntityFeature.START_CONVERSATION
             )
 
+        if feature_flags & VoiceAssistantFeature.LIVE_SESSION:
+            self._attr_supported_features |= (
+                assist_satellite.AssistSatelliteEntityFeature.LIVE_SESSION
+            )
+
         if feature_flags & VoiceAssistantFeature.MULTI_CHANNEL_AUDIO:
             self._has_multi_channel_audio = True
 
@@ -404,6 +441,15 @@ class EsphomeAssistSatellite(
                 self.async_set_wake_words
             )
         )
+        self.async_on_remove(
+            self._entry_data.async_subscribe_device_updated(self._async_device_updated)
+        )
+
+    @callback
+    def _async_device_updated(self) -> None:
+        """End a live session when the connection to the device is lost."""
+        if self._live_session_open and not self._entry_data.available:
+            self._stop_pipeline()
 
     @override
     async def async_will_remove_from_hass(self) -> None:
@@ -418,6 +464,20 @@ class EsphomeAssistSatellite(
         """Handle pipeline events."""
         # ESPHome applies events to the microphone stream it has open now.
         if not self._forward_pipeline_events:
+            return
+
+        if event.type is PipelineEventType.CHAT_LOG_DELTA:
+            # A live run has no stages. The device gets the turns of its chat log.
+            assert event.data is not None
+            delta = event.data["delta"]
+            if delta.get("role") == "user":
+                self.cli.send_voice_assistant_event(
+                    VoiceAssistantEventType.VOICE_ASSISTANT_INTENT_START, None
+                )
+            elif "role" not in delta and (text := delta.get("content")):
+                self.cli.send_voice_assistant_event(
+                    VoiceAssistantEventType.VOICE_ASSISTANT_TTS_START, {"text": text}
+                )
             return
 
         try:
@@ -506,6 +566,9 @@ class EsphomeAssistSatellite(
                 path = tts_output["url"]
                 url = async_process_play_media_url(self.hass, path)
                 data_to_send = {"url": url}
+            if event.data.get("live"):
+                # The device plays the URL now and keeps its microphone open
+                data_to_send["live"] = "1"
 
         self.cli.send_voice_assistant_event(event_type, data_to_send)
 
@@ -527,6 +590,42 @@ class EsphomeAssistSatellite(
     ) -> None:
         """Start a conversation from the satellite."""
         await self._do_announce(start_announcement, run_pipeline_after=True)
+
+    @convert_api_error_ha_error
+    @override
+    async def async_start_live_session(self, start_message: str | None) -> None:
+        """Start a live session from the satellite, and wait for its end."""
+        request = self._live_session_request = _LiveSessionRequest(start_message)
+        try:
+            # Without media, the device starts a run and answers at once. It refuses
+            # while a run that Home Assistant ended a moment ago is not closed.
+            for attempt in range(_LIVE_SESSION_START_ATTEMPTS):
+                if attempt:
+                    await asyncio.sleep(_LIVE_SESSION_START_RETRY_SEC)
+                finished = (
+                    await self.cli.send_voice_assistant_announcement_await_response(
+                        "", _LIVE_SESSION_START_TIMEOUT_SEC, start_conversation=True
+                    )
+                )
+                if finished.success:
+                    break
+            started = finished.success
+            if started:
+                try:
+                    async with asyncio.timeout(_LIVE_SESSION_START_TIMEOUT_SEC):
+                        await request.started.wait()
+                except TimeoutError:
+                    started = False
+            if not started:
+                raise HomeAssistantError(
+                    translation_domain=DOMAIN,
+                    translation_key="live_session_not_started",
+                    translation_placeholders={"device_name": self._device_info.name},
+                )
+            await request.ended.wait()
+        finally:
+            if self._live_session_request is request:
+                self._live_session_request = None
 
     async def _do_announce(
         self,
@@ -590,7 +689,11 @@ class EsphomeAssistSatellite(
     ) -> int | None:
         """Handle pipeline run request."""
         self._forward_pipeline_events = False
-        self._cancel_pipeline_request()
+        if self._live_session_open:
+            # A live session ends when its audio ends. Its run is not cancelled.
+            self._stop_pipeline()
+        else:
+            self._cancel_pipeline_request()
         self._stop_udp_server()
         audio_queue = self._audio_queue = asyncio.Queue()
 
@@ -641,6 +744,8 @@ class EsphomeAssistSatellite(
 
         # Run the appropriate pipeline.
         self._active_pipeline_index = 0
+        double_press = bool(flags & VoiceAssistantCommandFlag.DOUBLE_PRESS)
+        self._double_press_run = double_press
 
         maybe_pipeline_index = 0
         while ww_entity_id := self.get_wake_word_entity(maybe_pipeline_index):
@@ -674,9 +779,40 @@ class EsphomeAssistSatellite(
             )
             wake_word_audio_ms = audio_bytes // _AUDIO_BYTES_PER_MS
 
+        # A run without a wake word or a double press can be the session that
+        # Home Assistant asked for
+        live_request: _LiveSessionRequest | None = None
+        if (
+            (request := self._live_session_request) is not None
+            and not request.started.is_set()
+            and not wake_word_phrase
+            and not double_press
+        ):
+            live_request = request
+            request.started.set()
+
+        # A run of a device without live sessions is not live. On a live
+        # pipeline, the device gets the error of the pipeline.
+        live = start_stage == PipelineStage.STT and (
+            live_request is not None
+            or (
+                bool(self._feature_flags & VoiceAssistantFeature.LIVE_SESSION)
+                and async_pipeline_supports_live(self.hass, self._resolve_pipeline())
+            )
+        )
+        self._live_session_open = live
+        if live:
+            # A compressed stream of silence reaches the decoder of the device late
+            self._attr_tts_options = {
+                **(self._attr_tts_options or {}),
+                TextToSpeechCommonOption.PREFERRED_FORMAT: "wav",
+                TextToSpeechCommonOption.PREFERRED_SAMPLE_BYTES: 2,
+            }
+
         _LOGGER.debug(
-            "Running pipeline %s from %s to %s on audio channel %s",
-            self._active_pipeline_index + 1,
+            "Running %s %s from %s to %s on audio channel %s",
+            "live session with pipeline" if live else "pipeline",
+            "of the double press" if double_press else self._active_pipeline_index + 1,
             start_stage,
             end_stage,
             self._active_audio_channel,
@@ -706,6 +842,13 @@ class EsphomeAssistSatellite(
                             auto_gain_dbfs=audio_settings.auto_gain,
                             volume_multiplier=volume_multiplier,
                         ),
+                        live=live,
+                        live_start_message=(
+                            live_request.start_message if live_request else None
+                        ),
+                        # A session that the user opens with a wake word or the
+                        # button is for one command
+                        live_single_command=live_request is None and not double_press,
                     )
                     # A legacy speaker receives the reply on the microphone's UDP socket.
                     if (
@@ -714,12 +857,17 @@ class EsphomeAssistSatellite(
                     ):
                         await self._tts_streaming_task
             finally:
+                if live_request is not None:
+                    live_request.ended.set()
                 if self._active_request_task is task:
                     self._active_request_task = None
                     if audio_queue is not self._audio_queue:
                         # Playback from the replaced run can no longer report completion.
                         self.tts_response_finished()
                 if audio_queue is self._audio_queue:
+                    if live:
+                        # Announcements use the format of the media player again
+                        self._update_tts_format()
                     self.handle_pipeline_finished()
 
         self._run_pipeline_task = self.config_entry.async_create_background_task(
@@ -779,7 +927,10 @@ class EsphomeAssistSatellite(
 
     async def handle_pipeline_stop(self, abort: bool) -> None:
         """Handle request for pipeline to stop."""
-        if abort:
+        if self._live_session_open:
+            # The user ended the session on the device
+            self._stop_pipeline()
+        elif abort:
             self._abort_pipeline()
         else:
             self._stop_pipeline()
@@ -788,6 +939,8 @@ class EsphomeAssistSatellite(
         """Handle when pipeline has finished running."""
         self._stop_udp_server()
         self._active_pipeline_index = 0
+        self._double_press_run = False
+        self._live_session_open = False
         _LOGGER.debug("Pipeline finished")
 
     async def handle_announcement_finished(
@@ -944,7 +1097,10 @@ class EsphomeAssistSatellite(
             await super()._cancel_running_pipeline()
             return
 
-        self._cancel_pipeline_request()
+        if self._live_session_open:
+            self._stop_pipeline()
+        else:
+            self._cancel_pipeline_request()
         # A queued request can finish before the active request releases its playback state.
         pending = [
             task

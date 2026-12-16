@@ -105,6 +105,12 @@
           "preferred": "[%key:component::assist_pipeline::entity::select::pipeline::state::preferred%]"
         }
       },
+      "pipeline_double_press": {
+        "name": "Double press assistant",
+        "state": {
+          "preferred": "[%key:component::assist_pipeline::entity::select::pipeline::state::preferred%]"
+        }
+      },
       "pipeline_n": {
         "name": "[%key:component::assist_pipeline::entity::select::pipeline_n::name%]",
         "state": {
@@ -158,6 +164,9 @@
     },
     "error_uploading": {
       "message": "Error during OTA (Over-The-Air) update of {configuration}. Try again in ESPHome dashboard for more information."
+    },
+    "live_session_not_started": {
+      "message": "The device {device_name} did not start the live session."
     },
     "ota_in_progress": {
       "message": "An OTA (Over-The-Air) update is already in progress for {configuration}."
