@@ -69,6 +69,8 @@ RUN_COMMAND_TIMEOUT_MS = 15_000
 NO_SPEECH_TIMEOUT_MS = 3_000
 """How long a run that follows a wake word waits for speech to start."""
 NO_SPEECH_PROMPT = "Hmm?"
+NO_ANSWER_TIMEOUT_MS = 5_000
+"""How long the run after "Hmm?" waits for speech to start."""
 
 
 @callback
@@ -1079,7 +1081,7 @@ class _DefaultPipelineProcessor:
                 if conversation_data.no_speech_prompted:
                     # The run listens for the answer to "Hmm?". It does not
                     # ask again.
-                    no_speech_timeout_ms = RUN_COMMAND_TIMEOUT_MS
+                    no_speech_timeout_ms = NO_ANSWER_TIMEOUT_MS
                 elif (
                     # Only a run that follows a wake word asks what the user
                     # wants. The run that listens for the answer to a question

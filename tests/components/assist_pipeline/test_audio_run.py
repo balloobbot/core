@@ -420,6 +420,10 @@ async def test_a_run_without_speech_asks_what_the_user_wants_once(
             "homeassistant.components.assist_pipeline.default_pipeline.NO_SPEECH_TIMEOUT_MS",
             3 * MS_PER_CHUNK,
         ),
+        patch(
+            "homeassistant.components.assist_pipeline.default_pipeline.NO_ANSWER_TIMEOUT_MS",
+            4 * MS_PER_CHUNK,
+        ),
         # The follow-up run of a device repeats the wake word phrase
         patch("homeassistant.components.assist_pipeline.run.WAKE_WORD_COOLDOWN", 0),
     ):
@@ -455,13 +459,17 @@ async def test_a_run_without_speech_asks_what_the_user_wants_once(
             end_stage=assist_pipeline.PipelineStage.TTS,
             conversation_id=intent_output["conversation_id"],
         )
+        # The audio of "Hmm?" still loads
+        await hass.async_block_till_done(wait_background_tasks=True)
 
     assert [event.type for event in events] == [
         PipelineEventType.RUN_START,
         PipelineEventType.WAKE_WORD_END,
         PipelineEventType.STT_START,
+        PipelineEventType.STT_VAD_END,
         PipelineEventType.RUN_END,
     ]
+    assert events[3].data == {"timestamp": 5 * MS_PER_CHUNK}
 
 
 @pytest.mark.usefixtures("init_components")
