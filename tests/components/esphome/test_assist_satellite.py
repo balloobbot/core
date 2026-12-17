@@ -75,7 +75,7 @@ from homeassistant.util.async_ import create_eager_task
 from .common import get_satellite_entity
 from .conftest import MockESPHomeDeviceType
 
-from tests.components.live_conversation.common import (
+from tests.components.conversation.common import (
     LIVE_AGENT_ID,
     MockLiveConversationEntity,
     async_setup_live_agent,
@@ -3865,6 +3865,8 @@ def _patch_runs(run: Callable[..., Awaitable[None]]) -> Any:
         (_LIVE_SESSION_FLAGS, True, True),
         (_LIVE_SESSION_FLAGS, False, False),
         (_LIVE_SESSION_FLAGS & ~VoiceAssistantFeature.LIVE_SESSION, False, False),
+        # A device without live sessions runs a pipeline with the entity
+        (_LIVE_SESSION_FLAGS & ~VoiceAssistantFeature.LIVE_SESSION, True, False),
     ],
 )
 async def test_wake_word_live_session(
@@ -3906,7 +3908,7 @@ async def test_wake_word_live_session(
     if expected_live:
         assert kwargs["entity_id"] == LIVE_AGENT_ID
     else:
-        assert kwargs["pipeline_id"] is None
+        assert kwargs["pipeline_id"] == (LIVE_AGENT_ID if live_pipeline else None)
     event_type, event_data = mock_client.send_voice_assistant_event.call_args_list[
         0
     ].args
@@ -3942,7 +3944,7 @@ async def test_live_pipeline_without_live_session(
     mock_client: APIClient,
     mock_esphome_device: MockESPHomeDeviceType,
 ) -> None:
-    """Test a device without live sessions with a live conversation entity."""
+    """Test a device without live sessions with an entity that takes no text."""
     mock_device = await mock_esphome_device(
         mock_client=mock_client,
         device_info={
@@ -3956,13 +3958,28 @@ async def test_live_pipeline_without_live_session(
     assert satellite is not None
     await _async_select_live_pipeline(hass)
 
-    await satellite.handle_pipeline_start(
-        conversation_id="",
-        flags=0,
-        audio_settings=VoiceAssistantAudioSettings(),
-        wake_word_phrase="okay nabu",
+    # With the default speech engines, the run gets to the conversation entity
+    pipeline = replace(
+        assist_pipeline.async_get_pipeline(hass, LIVE_AGENT_ID),
+        stt_engine="test-stt-engine",
+        tts_engine="test-tts-engine",
     )
-    await hass.async_block_till_done()
+    with (
+        patch(
+            "homeassistant.components.assist_pipeline.async_get_pipeline",
+            return_value=pipeline,
+        ),
+        patch(
+            "homeassistant.components.assist_pipeline.default_pipeline._DefaultPipelineProcessor.prepare_speech_to_text"
+        ),
+    ):
+        await satellite.handle_pipeline_start(
+            conversation_id="",
+            flags=0,
+            audio_settings=VoiceAssistantAudioSettings(),
+            wake_word_phrase="okay nabu",
+        )
+        await hass.async_block_till_done()
 
     assert [
         call.args for call in mock_client.send_voice_assistant_event.call_args_list
@@ -3971,8 +3988,10 @@ async def test_live_pipeline_without_live_session(
         (
             VoiceAssistantEventType.VOICE_ASSISTANT_ERROR,
             {
-                "code": "live-session-not-supported",
-                "message": "The device does not support live sessions",
+                "code": "intent-not-supported",
+                "message": (
+                    f"Intent recognition engine {LIVE_AGENT_ID} does not take text"
+                ),
             },
         ),
         (VoiceAssistantEventType.VOICE_ASSISTANT_RUN_END, {}),

@@ -791,14 +791,13 @@ class EsphomeAssistSatellite(
             live_request = request
             request.started.set()
 
-        live_entity_selected = async_is_live_conversation_entity(
-            self.hass, self._resolve_pipeline()
-        )
         live = start_stage == PipelineStage.STT and (
             live_request is not None
             or (
                 bool(self._feature_flags & VoiceAssistantFeature.LIVE_SESSION)
-                and live_entity_selected
+                and async_is_live_conversation_entity(
+                    self.hass, self._resolve_pipeline()
+                )
             )
         )
         self._live_session_open = live
@@ -850,21 +849,6 @@ class EsphomeAssistSatellite(
                             # the button is for one command
                             single_command=live_request is None and not double_press,
                         )
-                    elif live_entity_selected:
-                        # A live conversation entity has no pipeline, and the
-                        # device has no live sessions
-                        for event in (
-                            PipelineEvent(PipelineEventType.RUN_START, {}),
-                            PipelineEvent(
-                                PipelineEventType.ERROR,
-                                {
-                                    "code": "live-session-not-supported",
-                                    "message": "The device does not support live sessions",
-                                },
-                            ),
-                            PipelineEvent(PipelineEventType.RUN_END),
-                        ):
-                            self._internal_on_pipeline_event(event)
                     else:
                         await self.async_accept_pipeline_from_satellite(
                             audio_stream=self._wrap_audio_stream(audio_queue),
