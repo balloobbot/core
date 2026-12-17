@@ -42,7 +42,6 @@ from homeassistant.const import (
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import llm
-from homeassistant.setup import async_setup_component
 
 
 async def test_user_step(
@@ -581,8 +580,7 @@ async def test_conversation_subentry(
     mock_agent_client: AsyncMock,
     mock_entry: MockConfigEntry,
 ) -> None:
-    """Test a new live conversation entity creates an agent in ElevenLabs."""
-    assert await async_setup_component(hass, "homeassistant", {})
+    """Test a new conversation entity creates an agent in the ElevenLabs account."""
     mock_entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(mock_entry.entry_id)
 
@@ -642,8 +640,8 @@ async def test_conversation_subentry(
         == AGENT_PLATFORM_SETTINGS
     )
 
-    # The entry was reloaded with the live conversation entity
-    assert len(hass.states.async_entity_ids("live_conversation")) == 1
+    # The entry was reloaded with the conversation entity
+    assert len(hass.states.async_entity_ids("conversation")) == 1
 
 
 async def test_conversation_subentry_create_error(
@@ -689,7 +687,7 @@ async def test_conversation_subentry_reconfigure(
     hass: HomeAssistant,
     mock_agent_client: AsyncMock,
 ) -> None:
-    """Test the options of a live conversation entity change and the agent stays."""
+    """Test the options of a conversation entity change and the agent stays."""
     entry = MockConfigEntry(
         domain=DOMAIN,
         data={CONF_API_KEY: "api_key"},
@@ -739,7 +737,7 @@ async def test_conversation_subentry_reconfigure(
 async def test_conversation_subentry_entry_not_loaded(
     hass: HomeAssistant, mock_entry: MockConfigEntry
 ) -> None:
-    """Test a live conversation entity needs the loaded config entry."""
+    """Test a conversation entity needs the loaded config entry."""
     mock_entry.add_to_hass(hass)
 
     result = await hass.config_entries.subentries.async_init(
