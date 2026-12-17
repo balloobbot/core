@@ -17,6 +17,7 @@ DEFAULT_TTS_NAME = "OpenAI TTS"
 DEFAULT_LIVE_NAME = "OpenAI Live"
 DEFAULT_NAME = "OpenAI Conversation"
 
+CONF_BACKEND_MODEL = "backend_model"
 CONF_CHAT_MODEL = "chat_model"
 CONF_IMAGE_MODEL = "image_model"
 CONF_CODE_INTERPRETER = "code_interpreter"
@@ -143,11 +144,15 @@ LIVE_VOICES = (
     "shimmer",
     "verse",
 )
+# A model with this prefix uses the Live API, other models the Realtime API
+LIVE_API_MODEL_PREFIX = "gpt-live-"
+LIVE_MODELS = ("gpt-realtime-2.1", "gpt-live-1.1")
 RECOMMENDED_LIVE_MODEL = "gpt-realtime-2.1"
 RECOMMENDED_LIVE_VOICE = "marin"
 RECOMMENDED_LIVE_OPTIONS = {
     CONF_LLM_HASS_API: [llm.LLM_API_ASSIST],
     CONF_PROMPT: llm.DEFAULT_INSTRUCTIONS_PROMPT,
+    CONF_CHAT_MODEL: RECOMMENDED_LIVE_MODEL,
     CONF_VOICE: RECOMMENDED_LIVE_VOICE,
 }
 

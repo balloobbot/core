@@ -190,12 +190,16 @@
       "step": {
         "init": {
           "data": {
+            "backend_model": "Backend model",
+            "chat_model": "[%key:common::generic::model%]",
             "llm_hass_api": "[%key:common::config_flow::data::llm_hass_api%]",
             "name": "[%key:common::config_flow::data::name%]",
             "prompt": "[%key:common::config_flow::data::prompt%]",
             "voice": "Voice"
           },
           "data_description": {
+            "backend_model": "The model that calls the tools for the voice model of the Live API.",
+            "chat_model": "The voice model. A gpt-live model uses the Live API, a gpt-realtime model uses the Realtime API.",
             "llm_hass_api": "[%key:common::config_flow::data_description::llm_hass_api%]",
             "prompt": "[%key:component::openai_conversation::config_subentries::conversation::step::init::data_description::prompt%]",
             "voice": "The voice of the agent in a live session"

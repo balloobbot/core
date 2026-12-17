@@ -1,10 +1,12 @@
 """Conversation support for OpenAI."""
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from typing import Literal, override
 
 import openai
+from openai.resources.live.live import AsyncLiveConnection
 from openai.resources.realtime.realtime import AsyncRealtimeConnection
 from websockets.exceptions import WebSocketException
 
@@ -18,13 +20,18 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from . import OpenAIConfigEntry
 from .const import (
+    CONF_BACKEND_MODEL,
+    CONF_CHAT_MODEL,
     CONF_VOICE,
     DOMAIN,
+    LIVE_API_MODEL_PREFIX,
     LOGGER,
+    RECOMMENDED_CHAT_MODEL,
     RECOMMENDED_LIVE_MODEL,
     RECOMMENDED_LIVE_VOICE,
 )
 from .entity import OpenAIBaseLLMEntity
+from .live_api_session import OpenAILiveAPISession
 from .live_session import CONNECT_TIMEOUT, ERROR_TALKING_TO_OPENAI, OpenAILiveSession
 
 PARALLEL_UPDATES = 0
@@ -115,7 +122,10 @@ class OpenAIConversationEntity(
 class OpenAILiveConversationEntity(
     conversation.ConversationEntity, OpenAIBaseLLMEntity
 ):
-    """OpenAI conversation entity that holds live sessions with the Realtime API."""
+    """OpenAI conversation entity that holds live sessions.
+
+    The model selects the API: the Realtime API or the Live API.
+    """
 
     def __init__(self, entry: OpenAIConfigEntry, subentry: ConfigSubentry) -> None:
         """Initialize the entity."""
@@ -139,7 +149,7 @@ class OpenAILiveConversationEntity(
     async def async_handle_live_session(
         self, session: conversation.LiveSession, chat_log: conversation.ChatLog
     ) -> None:
-        """Hold a live session on one connection to the Realtime API."""
+        """Hold a live session on one connection to the API of the model."""
         options = self.subentry.data
         apis: list[str | llm.API] = []
         if user_apis := options.get(CONF_LLM_HASS_API):
@@ -156,28 +166,51 @@ class OpenAILiveConversationEntity(
         except conversation.ConverseError as err:
             raise HomeAssistantError(str(err)) from err
 
+        client = self.entry.runtime_data
+        model = options.get(CONF_CHAT_MODEL, RECOMMENDED_LIVE_MODEL)
+        voice = options.get(CONF_VOICE, RECOMMENDED_LIVE_VOICE)
+        if model.startswith(LIVE_API_MODEL_PREFIX):
+            live_api_session = OpenAILiveAPISession(
+                self.hass,
+                chat_log,
+                self.entity_id,
+                session,
+                model,
+                options.get(CONF_BACKEND_MODEL, RECOMMENDED_CHAT_MODEL),
+                voice,
+            )
+            await self._async_hold_live_session(
+                client.live.connect().enter, live_api_session.async_run
+            )
+            return
         live_session = OpenAILiveSession(
-            self.hass,
-            chat_log,
-            self.entity_id,
-            session,
-            options.get(CONF_VOICE, RECOMMENDED_LIVE_VOICE),
+            self.hass, chat_log, self.entity_id, session, voice
         )
+        await self._async_hold_live_session(
+            client.realtime.connect(model=model).enter, live_session.async_run
+        )
+
+    async def _async_hold_live_session[
+        _ConnectionT: (AsyncRealtimeConnection, AsyncLiveConnection)
+    ](
+        self,
+        connect: Callable[[], Awaitable[_ConnectionT]],
+        run: Callable[[_ConnectionT], Awaitable[None]],
+    ) -> None:
+        """Connect to the API and hold the session on the connection."""
         try:
             async with asyncio.timeout(CONNECT_TIMEOUT):
-                connection = await self.entry.runtime_data.realtime.connect(
-                    model=RECOMMENDED_LIVE_MODEL
-                ).enter()
+                connection = await connect()
         except (openai.OpenAIError, OSError, TimeoutError, WebSocketException) as err:
             # pylint: disable-next=home-assistant-log-and-raise
-            LOGGER.error("Error connecting to the Realtime API: %r", err)
+            LOGGER.error("Error connecting to OpenAI for a live session: %r", err)
             raise HomeAssistantError(ERROR_TALKING_TO_OPENAI) from err
 
         try:
-            await live_session.async_run(connection)
+            await run(connection)
         except (openai.OpenAIError, WebSocketException) as err:
             # pylint: disable-next=home-assistant-log-and-raise
-            LOGGER.error("Error in the Realtime session: %r", err)
+            LOGGER.error("Error in the live session: %r", err)
             raise HomeAssistantError(ERROR_TALKING_TO_OPENAI) from err
         finally:
             # The API takes about 2 seconds to confirm that the connection
@@ -187,7 +220,9 @@ class OpenAILiveConversationEntity(
             )
 
 
-async def _async_close(connection: AsyncRealtimeConnection) -> None:
+async def _async_close(
+    connection: AsyncRealtimeConnection | AsyncLiveConnection,
+) -> None:
     """Close the connection of a live session that ended."""
     with suppress(openai.OpenAIError, OSError, WebSocketException):
         await connection.close()
