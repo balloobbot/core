@@ -1,6 +1,7 @@
 """HTTP endpoints for conversation integration."""
 
 from dataclasses import asdict
+from http import HTTPStatus
 from typing import Any
 
 from aiohttp import web
@@ -10,6 +11,7 @@ from homeassistant.components import http, websocket_api
 from homeassistant.components.http.data_validator import RequestDataValidator
 from homeassistant.const import MATCH_ALL
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.chat_session import async_get_chat_session
 from homeassistant.util import language as language_util
 
@@ -259,16 +261,19 @@ class ConversationProcessView(http.HomeAssistantView):
         """Send a request for processing."""
         hass = request.app[http.KEY_HASS]
 
-        result = await async_converse(
-            hass,
-            text=data["text"],
-            conversation_id=data.get("conversation_id"),
-            context=self.context(request),
-            language=data.get("language"),
-            agent_id=data.get("agent_id"),
-            device_id=data.get("device_id"),
-            satellite_id=data.get("satellite_id"),
-        )
+        try:
+            result = await async_converse(
+                hass,
+                text=data["text"],
+                conversation_id=data.get("conversation_id"),
+                context=self.context(request),
+                language=data.get("language"),
+                agent_id=data.get("agent_id"),
+                device_id=data.get("device_id"),
+                satellite_id=data.get("satellite_id"),
+            )
+        except ServiceValidationError as err:
+            return self.json_message(str(err), HTTPStatus.BAD_REQUEST)
 
         return self.json(result.as_dict())
 

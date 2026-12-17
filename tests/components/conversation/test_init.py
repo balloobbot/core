@@ -30,11 +30,12 @@ from homeassistant.components.conversation.agent_manager import agent_id_validat
 from homeassistant.components.conversation.const import HOME_ASSISTANT_AGENT
 from homeassistant.components.light import DOMAIN as LIGHT_DOMAIN
 from homeassistant.core import Context, HomeAssistant
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import chat_session, intent
 from homeassistant.setup import async_setup_component
 
 from . import MockAgent
+from .common import LIVE_AGENT_ID
 
 AGENT_ID_OPTIONS = [
     None,
@@ -98,6 +99,26 @@ async def test_service_fails(hass: HomeAssistant, init_components) -> None:
     assert exc_info.value.translation_domain == "conversation"
     assert exc_info.value.translation_key == "process_failed"
     assert str(exc_info.value) == "Error processing bla: boom"
+
+
+@pytest.mark.usefixtures("init_live_agent")
+async def test_service_no_text(hass: HomeAssistant) -> None:
+    """Test the action with an entity that takes no text."""
+    with pytest.raises(ServiceValidationError) as exc_info:
+        await hass.services.async_call(
+            "conversation",
+            "process",
+            {"text": "Hello", "agent_id": LIVE_AGENT_ID},
+            blocking=True,
+            return_response=True,
+        )
+    assert exc_info.value.translation_domain == "conversation"
+    assert exc_info.value.translation_key == "text_not_supported"
+    assert exc_info.value.translation_placeholders == {"entity_id": LIVE_AGENT_ID}
+    assert (
+        str(exc_info.value)
+        == "Conversation entity conversation.live_agent does not take text"
+    )
 
 
 @pytest.mark.parametrize("sentence", ["turn off kitchen", "turn kitchen off"])
