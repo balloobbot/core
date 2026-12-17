@@ -37,7 +37,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .conftest import AUDIO_AGENT_ID, MockAudioConversationEntity
 
-from tests.components.live_conversation.common import (
+from tests.components.conversation.common import (
     LIVE_AGENT_ID,
     TEST_DOMAIN as LIVE_AGENT_DOMAIN,
     MockLiveConversationEntity,

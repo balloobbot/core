@@ -29,7 +29,9 @@
     'name': 'Home Assistant',
     'supports_audio_input': False,
     'supports_audio_output': False,
+    'supports_live': False,
     'supports_streaming': False,
+    'supports_text': True,
   })
 # ---
 # name: test_get_agent_info.1
@@ -38,7 +40,9 @@
     'name': 'Mock Title',
     'supports_audio_input': False,
     'supports_audio_output': False,
+    'supports_live': False,
     'supports_streaming': False,
+    'supports_text': True,
   })
 # ---
 # name: test_get_agent_info.2
@@ -47,7 +51,9 @@
     'name': 'Home Assistant',
     'supports_audio_input': False,
     'supports_audio_output': False,
+    'supports_live': False,
     'supports_streaming': False,
+    'supports_text': True,
   })
 # ---
 # name: test_turn_on_intent[None-turn kitchen on-None]

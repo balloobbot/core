@@ -1,4 +1,4 @@
-"""Tests for the live conversation entity of Google Generative AI Conversation."""
+"""Tests for the live sessions of Google Generative AI Conversation."""
 
 import asyncio
 from collections.abc import AsyncGenerator
@@ -17,7 +17,7 @@ from google.genai.types import (
 )
 import pytest
 
-from homeassistant.components import conversation, live_conversation
+from homeassistant.components import conversation
 from homeassistant.components.conversation import AssistantContent, UserContent
 from homeassistant.components.google_generative_ai_conversation.const import LIVE_MODEL
 from homeassistant.components.google_generative_ai_conversation.entity import (
@@ -25,7 +25,7 @@ from homeassistant.components.google_generative_ai_conversation.entity import (
 )
 from homeassistant.core import Context, HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers import chat_session, entity_registry as er
+from homeassistant.helpers import chat_session
 
 from . import API_ERROR_500
 from .test_conversation_live import (
@@ -39,25 +39,18 @@ from .test_conversation_live import (
     mock_live_session,  # noqa: F401
 )
 
-AGENT_ID = "live_conversation.google_ai_live"
+AGENT_ID = "conversation.google_ai_live"
 
 
 @pytest.mark.usefixtures("mock_init_live_component")
-async def test_entities(
-    hass: HomeAssistant, entity_registry: er.EntityRegistry
-) -> None:
-    """Test a Live subentry has a conversation and a live conversation entity."""
-    entry = entity_registry.async_get(AGENT_ID)
-    assert entry is not None
-    conversation_entry = entity_registry.async_get("conversation.google_ai_live")
-    assert conversation_entry is not None
-
-    assert entry.config_subentry_id == "ulid-live"
-    assert entry.config_subentry_id == conversation_entry.config_subentry_id
-    assert entry.device_id == conversation_entry.device_id
-    assert live_conversation.async_get_live_conversation_entity(hass, AGENT_ID)
-    # The conversation entity takes text and voice commands
-    assert conversation.async_get_agent_info(hass, AGENT_ID) is None
+async def test_supported_features(hass: HomeAssistant) -> None:
+    """Test the entity of a Live subentry takes text, voice commands and live sessions."""
+    agent_info = conversation.async_get_agent_info(hass, AGENT_ID)
+    assert agent_info is not None
+    assert agent_info.supports_live
+    assert agent_info.supports_text
+    assert agent_info.supports_audio_input
+    assert agent_info.supports_audio_output
 
 
 @pytest.mark.usefixtures("mock_init_live_component")
@@ -70,7 +63,7 @@ async def test_live_session_config(
     async def audio() -> AsyncGenerator[bytes]:
         yield bytes(320)
 
-    session = live_conversation.LiveSession(
+    session = conversation.LiveSession(
         context=Context(),
         conversation_id=None,
         device_id=None,
@@ -89,7 +82,7 @@ async def test_live_session_config(
         conversation.async_get_chat_log(hass, session_of_chat) as chat_log,
     ):
         session.conversation_id = session_of_chat.conversation_id
-        await live_conversation.async_converse(hass, session)
+        await conversation.async_converse_live(hass, session)
         prompt = chat_log.content[0].content
 
     kwargs = mock_live_connect.call_args.kwargs
@@ -128,7 +121,7 @@ async def test_live_session_end(
     audio_output = Mock(hung_up=hung_up)
     # The model is in a response when the audio of the user ends
     mock_live_session.steps = [[_speech(b"audio1", "Hello")]]
-    session = live_conversation.LiveSession(
+    session = conversation.LiveSession(
         context=Context(),
         conversation_id=None,
         device_id=None,
@@ -146,7 +139,7 @@ async def test_live_session_end(
         ) as session_of_chat,
         conversation.async_get_chat_log(hass, session_of_chat),
     ):
-        task = hass.async_create_task(live_conversation.async_converse(hass, session))
+        task = hass.async_create_task(conversation.async_converse_live(hass, session))
         while not audio_output.async_write.called:
             await asyncio.sleep(0)
         input_ended.set()
@@ -170,7 +163,7 @@ async def test_live_session_send_error(
         yield bytes(3200)
         await asyncio.Event().wait()
 
-    session = live_conversation.LiveSession(
+    session = conversation.LiveSession(
         context=Context(),
         conversation_id=None,
         device_id=None,
@@ -189,7 +182,7 @@ async def test_live_session_send_error(
         conversation.async_get_chat_log(hass, session_of_chat),
         pytest.raises(HomeAssistantError, match=ERROR_GETTING_RESPONSE),
     ):
-        await live_conversation.async_converse(hass, session)
+        await conversation.async_converse_live(hass, session)
 
 
 @pytest.mark.usefixtures("mock_init_live_component")
@@ -205,7 +198,7 @@ async def test_live_session_earlier_chat_log(
         yield bytes(320)
         await input_ended.wait()
 
-    session = live_conversation.LiveSession(
+    session = conversation.LiveSession(
         context=Context(),
         conversation_id=None,
         device_id=None,
@@ -228,7 +221,7 @@ async def test_live_session_earlier_chat_log(
         )
         chat_log.async_add_user_content(UserContent(content="Yeah, hang up."))
         session.conversation_id = session_of_chat.conversation_id
-        task = hass.async_create_task(live_conversation.async_converse(hass, session))
+        task = hass.async_create_task(conversation.async_converse_live(hass, session))
         while not mock_live_session.send_realtime_input.called:
             await asyncio.sleep(0)
         input_ended.set()
@@ -260,7 +253,7 @@ async def test_live_session_system_message(
         yield "Nobody spoke."
         await input_ended.wait()
 
-    session = live_conversation.LiveSession(
+    session = conversation.LiveSession(
         context=Context(),
         conversation_id=None,
         device_id=None,
@@ -279,7 +272,7 @@ async def test_live_session_system_message(
         ) as session_of_chat,
         conversation.async_get_chat_log(hass, session_of_chat),
     ):
-        task = hass.async_create_task(live_conversation.async_converse(hass, session))
+        task = hass.async_create_task(conversation.async_converse_live(hass, session))
         while not mock_live_session.send_client_content.called:
             await asyncio.sleep(0)
         input_ended.set()
@@ -305,7 +298,7 @@ async def test_live_session_lead_in(
     async def audio() -> AsyncGenerator[bytes]:
         yield b"\x01" * 1280
 
-    session = live_conversation.LiveSession(
+    session = conversation.LiveSession(
         context=Context(),
         conversation_id=None,
         device_id=None,
@@ -323,7 +316,7 @@ async def test_live_session_lead_in(
         ) as session_of_chat,
         conversation.async_get_chat_log(hass, session_of_chat),
     ):
-        await live_conversation.async_converse(hass, session)
+        await conversation.async_converse_live(hass, session)
 
     sent = [
         call_.kwargs["audio"].data
@@ -373,7 +366,7 @@ async def test_live_session_hang_up_result(
         yield bytes(320)
         await asyncio.Event().wait()
 
-    session = live_conversation.LiveSession(
+    session = conversation.LiveSession(
         context=Context(),
         conversation_id=None,
         device_id=None,
@@ -391,7 +384,7 @@ async def test_live_session_hang_up_result(
         ) as session_of_chat,
         conversation.async_get_chat_log(hass, session_of_chat),
     ):
-        task = hass.async_create_task(live_conversation.async_converse(hass, session))
+        task = hass.async_create_task(conversation.async_converse_live(hass, session))
         while not audio_output.async_hang_up.called:
             await asyncio.sleep(0)
         for _ in range(10):
@@ -423,7 +416,7 @@ async def test_live_session_message_without_audio(
         yield bytes(320)
         await asyncio.Event().wait()
 
-    session = live_conversation.LiveSession(
+    session = conversation.LiveSession(
         context=Context(),
         conversation_id=None,
         device_id=None,
@@ -442,7 +435,7 @@ async def test_live_session_message_without_audio(
         conversation.async_get_chat_log(hass, session_of_chat) as chat_log,
     ):
         session.conversation_id = session_of_chat.conversation_id
-        task = hass.async_create_task(live_conversation.async_converse(hass, session))
+        task = hass.async_create_task(conversation.async_converse_live(hass, session))
         while not audio_output.async_write.called:
             await asyncio.sleep(0)
         for _ in range(10):
@@ -509,7 +502,7 @@ async def test_live_session_speaks_after_hang_up_result(
         # The audio of the user ends at a hang up
         await hung_up.wait()
 
-    session = live_conversation.LiveSession(
+    session = conversation.LiveSession(
         context=Context(),
         conversation_id=None,
         device_id=None,
@@ -529,7 +522,7 @@ async def test_live_session_speaks_after_hang_up_result(
     ):
         session.conversation_id = session_of_chat.conversation_id
         async with asyncio.timeout(1):
-            await live_conversation.async_converse(hass, session)
+            await conversation.async_converse_live(hass, session)
 
         assert mock_live_session.send_tool_response.await_count == 1
         audio_output.async_write.assert_called_once_with(b"audio1")
