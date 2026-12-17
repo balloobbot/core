@@ -10,6 +10,9 @@
     },
     "process_failed": {
       "message": "Error processing {text}: {error}"
+    },
+    "text_not_supported": {
+      "message": "Conversation entity {entity_id} does not take text."
     }
   },
   "services": {
