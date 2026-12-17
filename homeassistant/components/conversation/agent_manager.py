@@ -13,7 +13,7 @@ from homeassistant.core import (
     async_get_hass,
     callback,
 )
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import (
     chat_session,
     config_validation as cv,
@@ -24,6 +24,7 @@ from homeassistant.helpers import (
 from .chat_log import current_chat_log
 from .const import (
     DATA_COMPONENT,
+    DOMAIN,
     HOME_ASSISTANT_AGENT,
     ConversationEntityFeature,
     IntentSource,
@@ -122,7 +123,11 @@ async def async_converse(
         features = ConversationEntityFeature(agent.supported_features or 0)
 
     if ConversationEntityFeature.NO_TEXT in features:
-        raise ValueError(f"Agent {agent_id} does not take text")
+        raise ServiceValidationError(
+            translation_domain=DOMAIN,
+            translation_key="text_not_supported",
+            translation_placeholders={"entity_id": agent_id},
+        )
 
     if audio is not None and ConversationEntityFeature.AUDIO_INPUT not in features:
         raise ValueError(f"Agent {agent_id} does not support audio input")
