@@ -10,6 +10,7 @@ from homeassistant.util import dt as dt_util
 
 from .chat_log import ChatLog, async_get_chat_log
 from .const import ConversationEntityFeature
+from .live_session import LiveSession
 from .models import ConversationInput, ConversationResult
 
 
@@ -56,6 +57,23 @@ class ConversationEntity(RestoreEntity):
         self.async_write_ha_state()
         return await self.async_process(user_input)
 
+    @final
+    async def internal_async_handle_live_session(self, session: LiveSession) -> None:
+        """Hold a live session."""
+        self.__last_activity = dt_util.utcnow().isoformat()
+        self.async_write_ha_state()
+        with (
+            async_get_chat_session(
+                self.hass, session.conversation_id, context=session.context
+            ) as chat_session,
+            async_get_chat_log(self.hass, chat_session) as chat_log,
+        ):
+            # The extra prompt and the tools of an earlier session of this
+            # conversation are not for this session
+            chat_log.extra_system_prompt = None
+            chat_log.llm_api = None
+            await self.async_handle_live_session(session, chat_log)
+
     @property
     @abstractmethod
     def supported_languages(self) -> list[str] | Literal["*"]:
@@ -77,6 +95,19 @@ class ConversationEntity(RestoreEntity):
         chat_log: ChatLog,
     ) -> ConversationResult:
         """Call the API."""
+        raise NotImplementedError
+
+    async def async_handle_live_session(
+        self, session: LiveSession, chat_log: ChatLog
+    ) -> None:
+        """Hold a live session.
+
+        Return when the audio of the user has ended. After a hang up
+        (session.audio_output.hung_up), finish the response first. Else the
+        user ended the session: the speech is dropped, and the entity has
+        LIVE_SESSION_CLOSE_TIMEOUT seconds to return.
+        The chat log has no turns: add content in the order it happens.
+        """
         raise NotImplementedError
 
     async def async_prepare(self, language: str | None = None) -> None:
