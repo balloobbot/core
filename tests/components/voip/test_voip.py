@@ -32,7 +32,7 @@ from homeassistant.core import Context, HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 
-from tests.components.live_conversation.common import (
+from tests.components.conversation.common import (
     LIVE_AGENT_ID,
     MockLiveConversationEntity,
     async_setup_live_agent,
@@ -41,7 +41,7 @@ from tests.components.tts.common import MockResultStream
 
 _ONE_SECOND = 16000 * 2  # 16Khz 16-bit
 _MEDIA_ID = "12345"
-_LIVE_ENTITY_ID = "live_conversation.mock"
+_LIVE_ENTITY_ID = "conversation.mock"
 
 
 @pytest.fixture(autouse=True)

@@ -2051,16 +2051,6 @@ _INHERITANCE_MATCH: dict[str, list[ClassTypeHintMatch]] = {
             ],
         ),
     ],
-    Platform.LIVE_CONVERSATION: [
-        ClassTypeHintMatch(
-            base_class="Entity",
-            matches=_ENTITY_MATCH,
-        ),
-        ClassTypeHintMatch(
-            base_class="RestoreEntity",
-            matches=_RESTORE_ENTITY_MATCH,
-        ),
-    ],
     Platform.LOCK: [
         ClassTypeHintMatch(
             base_class="Entity",

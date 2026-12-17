@@ -59,6 +59,11 @@ def async_get_intent_agent(
             code="intent-not-supported",
             message=f"Intent recognition engine {engine} is not found",
         )
+    if not agent_info.supports_text:
+        raise IntentRecognitionError(
+            code="intent-not-supported",
+            message=f"Intent recognition engine {agent_info.id} does not take text",
+        )
     return (agent_info, False)
 
 

@@ -1146,8 +1146,6 @@ AGENTS.md @home-assistant/core
 /tests/components/litellm/ @luismalves
 /homeassistant/components/litterrobot/ @natekspencer @tkdrob
 /tests/components/litterrobot/ @natekspencer @tkdrob
-/homeassistant/components/live_conversation/ @home-assistant/core
-/tests/components/live_conversation/ @home-assistant/core
 /homeassistant/components/livisi/ @StefanIacobLivisi @planbnet
 /tests/components/livisi/ @StefanIacobLivisi @planbnet
 /homeassistant/components/llama_cpp/ @allenporter

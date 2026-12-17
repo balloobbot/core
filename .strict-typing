@@ -397,7 +397,6 @@ homeassistant.components.linkplay.*
 homeassistant.components.litejet.*
 homeassistant.components.litellm.*
 homeassistant.components.litterrobot.*
-homeassistant.components.live_conversation.*
 homeassistant.components.llama_cpp.*
 homeassistant.components.llm.*
 homeassistant.components.local_ip.*

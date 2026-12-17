@@ -1,4 +1,4 @@
-"""Live session with a live conversation entity."""
+"""Live session with a conversation entity."""
 
 from collections.abc import AsyncIterable
 from dataclasses import asdict, dataclass
@@ -6,7 +6,6 @@ from typing import TYPE_CHECKING, Any, Protocol, override
 
 import probatio
 
-from homeassistant.components import conversation
 from homeassistant.core import Context, HomeAssistant
 from homeassistant.helpers import llm
 from homeassistant.util.ulid import ulid_now
@@ -18,7 +17,7 @@ if TYPE_CHECKING:
 
 
 class LiveAudioOutput(Protocol):
-    """Destination for the speech of a live conversation entity."""
+    """Destination for the speech of a conversation entity."""
 
     hung_up: bool
     """True after async_hang_up was called, for example by a tool."""
@@ -88,7 +87,7 @@ class LiveSession:
     """Language of the session."""
 
     agent_id: str
-    """Live conversation entity that holds the session."""
+    """Conversation entity that holds the session."""
 
     input_format: PcmFormat
     """Format of the raw PCM audio of the user."""
@@ -152,7 +151,7 @@ class LiveSession:
             context=self.context,
             language=self.language,
             # A live session uses the entities that are exposed to Assist
-            assistant=conversation.DOMAIN,
+            assistant=DOMAIN,
             device_id=self.device_id,
             agent_id=self.agent_id,
         )
