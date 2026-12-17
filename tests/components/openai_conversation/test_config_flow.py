@@ -1849,7 +1849,7 @@ async def test_creating_live_subentry(
     assert new_subentry.title == "Front door"
 
     await hass.async_block_till_done()
-    assert hass.states.get("live_conversation.front_door") is not None
+    assert hass.states.get("conversation.front_door") is not None
 
 
 async def test_live_subentry_not_loaded(
@@ -1905,7 +1905,7 @@ async def test_live_reconfigure(
     assert result["reason"] == "reconfigure_successful"
     assert subentry.data == {CONF_VOICE: "marin"}
     assert subentry.title == "Front door"
-    assert hass.states.get("live_conversation.front_door") is not None
+    assert hass.states.get("conversation.front_door") is not None
 
 
 async def test_reauth(hass: HomeAssistant) -> None:
