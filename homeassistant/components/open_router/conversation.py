@@ -11,6 +11,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from . import OpenRouterConfigEntry
 from .const import DOMAIN
 from .entity import OpenRouterEntity
+from .live_session import OpenRouterLiveSessionMixin
 
 
 async def async_setup_entry(
@@ -20,12 +21,14 @@ async def async_setup_entry(
 ) -> None:
     """Set up conversation entities."""
     for subentry_id, subentry in config_entry.subentries.items():
-        if subentry.subentry_type != "conversation":
+        entity: conversation.ConversationEntity
+        if subentry.subentry_type == "conversation":
+            entity = OpenRouterConversationEntity(config_entry, subentry)
+        elif subentry.subentry_type == "live":
+            entity = OpenRouterLiveConversationEntity(config_entry, subentry)
+        else:
             continue
-        async_add_entities(
-            [OpenRouterConversationEntity(config_entry, subentry)],
-            config_subentry_id=subentry_id,
-        )
+        async_add_entities([entity], config_subentry_id=subentry_id)
 
 
 class OpenRouterConversationEntity(OpenRouterEntity, conversation.ConversationEntity):
@@ -70,3 +73,21 @@ class OpenRouterConversationEntity(OpenRouterEntity, conversation.ConversationEn
         await self._async_handle_chat_log(chat_log)
 
         return conversation.async_get_result_from_chat_log(user_input, chat_log)
+
+
+class OpenRouterLiveConversationEntity(
+    OpenRouterLiveSessionMixin, conversation.ConversationEntity
+):
+    """OpenRouter entity that holds live sessions with a realtime model."""
+
+    _attr_name = None
+    _attr_supported_features = (
+        conversation.ConversationEntityFeature.LIVE
+        | conversation.ConversationEntityFeature.NO_TEXT
+    )
+
+    @property
+    @override
+    def supported_languages(self) -> list[str] | Literal["*"]:
+        """Return a list of supported languages."""
+        return MATCH_ALL
