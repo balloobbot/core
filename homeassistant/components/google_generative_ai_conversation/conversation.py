@@ -24,7 +24,7 @@ from google.genai.types import (
 )
 from websockets.exceptions import WebSocketException
 
-from homeassistant.components import conversation, tts
+from homeassistant.components import conversation
 from homeassistant.config_entries import ConfigSubentry
 from homeassistant.const import CONF_LLM_HASS_API, CONF_PROMPT, MATCH_ALL
 from homeassistant.core import HomeAssistant, callback
@@ -42,12 +42,11 @@ from .entity import (
     _format_tool,
     _validate_tool_results,
 )
-
-# The Live API speaks 24 kHz 16-bit mono PCM
-LIVE_OUTPUT_FORMAT = tts.PcmFormat(sample_rate=24000, sample_width=2, channels=1)
-
-# Google recommends chunks of 20 to 40 ms; the pipeline sends 10 ms
-MS_PER_AUDIO_CHUNK = 40
+from .live_session import (
+    LIVE_OUTPUT_FORMAT,
+    MS_PER_AUDIO_CHUNK,
+    GoogleGenerativeAILiveSessionMixin,
+)
 
 # Seconds to wait for the user to start talking
 NO_SPEECH_TIMEOUT = 8
@@ -144,7 +143,9 @@ class GoogleGenerativeAIConversationEntity(
 
 
 class GoogleGenerativeAILiveConversationEntity(
-    conversation.ConversationEntity, GoogleGenerativeAILLMBaseEntity
+    GoogleGenerativeAILiveSessionMixin,
+    conversation.ConversationEntity,
+    GoogleGenerativeAILLMBaseEntity,
 ):
     """Google Generative AI agent that hears and speaks with the Live API."""
 
@@ -158,6 +159,7 @@ class GoogleGenerativeAILiveConversationEntity(
         self._attr_supported_features = (
             conversation.ConversationEntityFeature.AUDIO_INPUT
             | conversation.ConversationEntityFeature.AUDIO_OUTPUT
+            | conversation.ConversationEntityFeature.LIVE
         )
         if self.subentry.data.get(CONF_LLM_HASS_API):
             self._attr_supported_features |= (

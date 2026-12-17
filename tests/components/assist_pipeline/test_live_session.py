@@ -8,12 +8,7 @@ from unittest.mock import patch
 import pytest
 from pytest_homeassistant.typing import ClientSessionGenerator, WebSocketGenerator
 
-from homeassistant.components import (
-    assist_pipeline,
-    conversation,
-    live_conversation,
-    tts,
-)
+from homeassistant.components import assist_pipeline, conversation, tts
 from homeassistant.components.assist_pipeline import PipelineEventType
 from homeassistant.components.assist_pipeline.live_session import _LISTENING_MESSAGE
 from homeassistant.config_entries import ConfigEntry
@@ -23,7 +18,7 @@ from homeassistant.helpers import llm
 
 from .conftest import AUDIO_AGENT_ID, make_10ms_chunk
 
-from tests.components.live_conversation.common import (
+from tests.components.conversation.common import (
     LIVE_AGENT_ID,
     MockLiveConversationEntity,
 )
@@ -107,7 +102,7 @@ async def test_live_session_hang_up(
         yield make_10ms_chunk(b"part3")
 
     async def handler(
-        session: live_conversation.LiveSession, chat_log: conversation.ChatLog
+        session: conversation.LiveSession, chat_log: conversation.ChatLog
     ) -> None:
         # The pipeline gives no API. The session then has one to hang up.
         assert session.llm_api is None
@@ -171,7 +166,7 @@ async def test_live_session_hang_up_without_tool(
         yield make_10ms_chunk(b"part2")
 
     async def handler(
-        session: live_conversation.LiveSession, chat_log: conversation.ChatLog
+        session: conversation.LiveSession, chat_log: conversation.ChatLog
     ) -> None:
         session.audio_output.async_start(OUTPUT_FORMAT)
         stream = aiter(session.audio_input)
@@ -203,7 +198,7 @@ async def test_live_session_input_closed(
         yield make_10ms_chunk(b"part1")
 
     async def handler(
-        session: live_conversation.LiveSession, chat_log: conversation.ChatLog
+        session: conversation.LiveSession, chat_log: conversation.ChatLog
     ) -> None:
         received.extend([chunk async for chunk in session.audio_input])
 
@@ -229,7 +224,7 @@ async def test_live_session_clear_output(
         yield make_10ms_chunk(b"part1")
 
     async def handler(
-        session: live_conversation.LiveSession, chat_log: conversation.ChatLog
+        session: conversation.LiveSession, chat_log: conversation.ChatLog
     ) -> None:
         nonlocal dropped
         session.audio_output.async_start(OUTPUT_FORMAT)
@@ -260,7 +255,7 @@ async def test_live_session_user_closes(
         yield make_10ms_chunk(b"part1")
 
     async def handler(
-        session: live_conversation.LiveSession, chat_log: conversation.ChatLog
+        session: conversation.LiveSession, chat_log: conversation.ChatLog
     ) -> None:
         nonlocal cancelled
         chat_logs.append(chat_log)
@@ -281,7 +276,7 @@ async def test_live_session_user_closes(
     live_agent.live_session_handler = handler
     events: list[assist_pipeline.PipelineEvent] = []
 
-    with patch.object(live_conversation, "LIVE_SESSION_CLOSE_TIMEOUT", 0.1):
+    with patch.object(conversation, "LIVE_SESSION_CLOSE_TIMEOUT", 0.1):
         async with asyncio.timeout(1):
             heard = await _async_run_live(hass, audio(), events)
 
@@ -338,7 +333,7 @@ async def test_live_session_silence(
             await asyncio.sleep(0)
 
     async def handler(
-        session: live_conversation.LiveSession, chat_log: conversation.ChatLog
+        session: conversation.LiveSession, chat_log: conversation.ChatLog
     ) -> None:
         nonlocal chunks
         assert session.system_messages is not None
@@ -402,7 +397,7 @@ async def test_live_session_listening_answer_not_kept(
             await asyncio.sleep(0)
 
     async def handler(
-        session: live_conversation.LiveSession, chat_log: conversation.ChatLog
+        session: conversation.LiveSession, chat_log: conversation.ChatLog
     ) -> None:
         assert session.system_messages is not None
         seen.append([content.content for content in chat_log.content[1:]])
@@ -484,7 +479,7 @@ async def test_live_session_follow_up_after_hang_up(
             await asyncio.sleep(0)
 
     async def handler(
-        session: live_conversation.LiveSession, chat_log: conversation.ChatLog
+        session: conversation.LiveSession, chat_log: conversation.ChatLog
     ) -> None:
         nonlocal chunks, hung_up
         session.audio_output.async_hang_up()
@@ -534,7 +529,7 @@ async def test_live_session_no_silence_while_entity_speaks(
             yield make_10ms_chunk(b"")
 
     async def handler(
-        session: live_conversation.LiveSession, chat_log: conversation.ChatLog
+        session: conversation.LiveSession, chat_log: conversation.ChatLog
     ) -> None:
         assert session.system_messages is not None
         session.audio_output.async_start(OUTPUT_FORMAT)
@@ -566,7 +561,7 @@ async def test_live_session_extra_system_prompt(
     prompts: list[str] = []
 
     async def handler(
-        session: live_conversation.LiveSession, chat_log: conversation.ChatLog
+        session: conversation.LiveSession, chat_log: conversation.ChatLog
     ) -> None:
         await chat_log.async_provide_llm_data(
             session.as_llm_context("test"),
@@ -605,7 +600,7 @@ async def test_live_session_error(
         yield make_10ms_chunk(b"part1")
 
     async def handler(
-        session: live_conversation.LiveSession, chat_log: conversation.ChatLog
+        session: conversation.LiveSession, chat_log: conversation.ChatLog
     ) -> None:
         raise HomeAssistantError("Boom")
 
@@ -632,9 +627,7 @@ async def test_live_session_entity_not_found(hass: HomeAssistant) -> None:
         yield make_10ms_chunk(b"part1")
 
     events: list[assist_pipeline.PipelineEvent] = []
-    await _async_run_live(
-        hass, audio(), events, entity_id="live_conversation.not_there"
-    )
+    await _async_run_live(hass, audio(), events, entity_id="conversation.not_there")
 
     assert [event.type for event in events] == [
         PipelineEventType.RUN_START,
@@ -656,7 +649,7 @@ async def test_live_session_start_message(
         yield make_10ms_chunk(b"part1")
 
     async def handler(
-        session: live_conversation.LiveSession, chat_log: conversation.ChatLog
+        session: conversation.LiveSession, chat_log: conversation.ChatLog
     ) -> None:
         start_messages.append(session.start_message)
         async for _chunk in session.audio_input:
@@ -681,31 +674,16 @@ async def test_is_live_conversation_entity(hass: HomeAssistant) -> None:
     # The preferred pipeline
     assert not assist_pipeline.async_is_live_conversation_entity(hass, None)
     assert not assist_pipeline.async_is_live_conversation_entity(
-        hass, "live_conversation.not_there"
+        hass, "conversation.not_there"
     )
 
 
-@pytest.mark.usefixtures("init_audio_agent", "live_agent")
-async def test_live_conversation_entity_has_no_pipeline(
+@pytest.mark.usefixtures("live_agent")
+async def test_live_conversation_entity_takes_no_text(
     hass: HomeAssistant, hass_ws_client: WebSocketGenerator
 ) -> None:
-    """Test that a live conversation entity is not a pipeline."""
-    with pytest.raises(assist_pipeline.PipelineNotFound):
-        assist_pipeline.async_get_pipeline(hass, LIVE_AGENT_ID)
-
+    """Test that a pipeline run fails with an entity that takes no text."""
     client = await hass_ws_client(hass)
-    await client.send_json_auto_id(
-        {"type": "assist_pipeline/pipeline/get", "pipeline_id": LIVE_AGENT_ID}
-    )
-    msg = await client.receive_json()
-    assert not msg["success"]
-
-    await client.send_json_auto_id({"type": "assist_pipeline/pipeline/list"})
-    msg = await client.receive_json()
-    assert [pipeline["id"] for pipeline in msg["result"]["pipelines"][1:]] == [
-        AUDIO_AGENT_ID
-    ]
-
     await client.send_json_auto_id(
         {
             "type": "assist_pipeline/run",
@@ -717,7 +695,10 @@ async def test_live_conversation_entity_has_no_pipeline(
     )
     msg = await client.receive_json()
     assert not msg["success"]
-    assert msg["error"]["code"] == "pipeline-not-found"
+    assert msg["error"] == {
+        "code": "intent-not-supported",
+        "message": f"Intent recognition engine {LIVE_AGENT_ID} does not take text",
+    }
 
 
 async def test_live_session_websocket(
@@ -732,7 +713,7 @@ async def test_live_session_websocket(
     start_messages: list[str | None] = []
 
     async def handler(
-        session: live_conversation.LiveSession, chat_log: conversation.ChatLog
+        session: conversation.LiveSession, chat_log: conversation.ChatLog
     ) -> None:
         start_messages.append(session.start_message)
         session.audio_output.async_start(OUTPUT_FORMAT)
@@ -793,7 +774,7 @@ async def test_live_session_websocket_connection_closed(
     chat_logs: list[conversation.ChatLog] = []
 
     async def handler(
-        session: live_conversation.LiveSession, chat_log: conversation.ChatLog
+        session: conversation.LiveSession, chat_log: conversation.ChatLog
     ) -> None:
         session.audio_output.async_start(OUTPUT_FORMAT)
         assert [chunk async for chunk in session.audio_input] == []

@@ -11,7 +11,7 @@ from threading import Thread
 import time
 from typing import TYPE_CHECKING, Any
 
-from homeassistant.components import conversation, live_conversation, tts
+from homeassistant.components import conversation, tts
 from homeassistant.core import Context, HomeAssistant, callback
 from homeassistant.helpers import chat_session
 from homeassistant.util import ulid as ulid_util
@@ -205,14 +205,16 @@ def async_is_live_conversation_entity(
 ) -> bool:
     """Return whether the ID of an assistant is a live conversation entity.
 
-    An assistant is a pipeline or a live conversation entity. None is the
-    preferred pipeline.
+    An assistant is a pipeline or a conversation entity. None is the preferred
+    pipeline. A live conversation entity is a loaded conversation entity that
+    supports live sessions.
     """
     return (
         assistant_id is not None
-        and assistant_id.startswith(f"{live_conversation.DOMAIN}.")
-        and live_conversation.async_get_live_conversation_entity(hass, assistant_id)
+        and assistant_id.startswith(f"{conversation.DOMAIN}.")
+        and (agent_info := conversation.async_get_agent_info(hass, assistant_id))
         is not None
+        and agent_info.supports_live
     )
 
 
@@ -447,7 +449,7 @@ class LiveRun:
 
         self.start_debug_recording(f"01_live_input-{self.entity_id}")
         self._output = _PacedAudioOutput(self._response_audio, self._async_hang_up)
-        session = live_conversation.LiveSession(
+        session = conversation.LiveSession(
             context=self.context,
             conversation_id=conversation_id,
             device_id=self.device_id,
@@ -492,7 +494,7 @@ class LiveRun:
                 try:
                     async with asyncio.timeout(None) as close_timeout:
                         self._close_timeout = close_timeout
-                        await live_conversation.async_converse(self.hass, session)
+                        await conversation.async_converse_live(self.hass, session)
                 except TimeoutError:
                     if not close_timeout.expired():
                         raise
@@ -541,7 +543,7 @@ class LiveRun:
         if self._close_timeout is not None:
             self._close_timeout.reschedule(
                 asyncio.get_running_loop().time()
-                + live_conversation.LIVE_SESSION_CLOSE_TIMEOUT
+                + conversation.LIVE_SESSION_CLOSE_TIMEOUT
             )
 
     @callback
