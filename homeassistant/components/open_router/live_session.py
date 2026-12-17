@@ -9,6 +9,7 @@ import json
 from typing import Any, Final
 
 import audioop  # pylint: disable=deprecated-module
+import openai
 from openai.resources.realtime.realtime import AsyncRealtimeConnection
 from openai.types.realtime import (
     ConversationItemInputAudioTranscriptionCompletedEvent,
@@ -28,15 +29,17 @@ from openai.types.realtime import (
     ResponseCreatedEvent,
     ResponseDoneEvent,
 )
+from websockets.exceptions import WebSocketException
 
-from homeassistant.components import conversation, live_conversation, tts
+from homeassistant.components import conversation, tts
+from homeassistant.const import CONF_LLM_HASS_API, CONF_PROMPT
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import llm
 from homeassistant.helpers.json import json_dumps
 
-from .const import DOMAIN, LOGGER
-from .entity import _format_tool
+from .const import CONF_VOICE, DOMAIN, LOGGER
+from .entity import OpenRouterEntity, _format_tool
 
 # All models of the realtime API take and give PCM audio at 24 kHz, 16-bit mono
 LIVE_SAMPLE_RATE: Final = 24000
@@ -121,7 +124,7 @@ class OpenRouterLiveSession:
         hass: HomeAssistant,
         chat_log: conversation.ChatLog,
         agent_id: str,
-        session: live_conversation.LiveSession,
+        session: conversation.LiveSession,
         model: str,
         voice: str | None,
     ) -> None:
@@ -667,3 +670,70 @@ def _history_items(contents: list[conversation.Content]) -> list[ConversationIte
                 }
             )
     return items
+
+
+class OpenRouterLiveSessionMixin(OpenRouterEntity):
+    """Live sessions with a realtime model, for a conversation entity."""
+
+    async def async_handle_live_session(
+        self, session: conversation.LiveSession, chat_log: conversation.ChatLog
+    ) -> None:
+        """Hold a live session on one connection to the realtime API."""
+        options = self.subentry.data
+        apis: list[str | llm.API] = [*options.get(CONF_LLM_HASS_API, [])]
+        apis.append(session.get_llm_api(self.hass))
+
+        try:
+            await chat_log.async_provide_llm_data(
+                session.as_llm_context(DOMAIN),
+                apis,
+                options.get(CONF_PROMPT),
+                session.extra_system_prompt,
+            )
+        except conversation.ConverseError as err:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="live_session_not_started",
+                translation_placeholders={"error": str(err)},
+            ) from err
+
+        live_session = OpenRouterLiveSession(
+            self.hass,
+            chat_log,
+            self.entity_id,
+            session,
+            self.model,
+            options.get(CONF_VOICE),
+        )
+        try:
+            async with asyncio.timeout(CONNECT_TIMEOUT):
+                connection = await self.entry.runtime_data.realtime.connect(
+                    model=self.model
+                ).enter()
+        except (openai.OpenAIError, OSError, TimeoutError, WebSocketException) as err:
+            # pylint: disable-next=home-assistant-log-and-raise
+            LOGGER.error("Error connecting to the realtime API: %r", err)
+            raise HomeAssistantError(
+                translation_domain=DOMAIN, translation_key="live_session_error"
+            ) from err
+
+        try:
+            await live_session.async_run(connection)
+        except (openai.OpenAIError, WebSocketException) as err:
+            # pylint: disable-next=home-assistant-log-and-raise
+            LOGGER.error("Error in the realtime session: %r", err)
+            raise HomeAssistantError(
+                translation_domain=DOMAIN, translation_key="live_session_error"
+            ) from err
+        finally:
+            # The caller does not wait until the API confirms that the
+            # connection closes
+            self.entry.async_create_background_task(
+                self.hass, _async_close(connection), "open_router_live_close"
+            )
+
+
+async def _async_close(connection: AsyncRealtimeConnection) -> None:
+    """Close the connection of a live session that ended."""
+    with suppress(openai.OpenAIError, OSError, WebSocketException):
+        await connection.close()

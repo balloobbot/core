@@ -814,7 +814,7 @@ async def test_create_live_agent(
         CONF_VOICE: "marin",
     }
     await hass.async_block_till_done()
-    assert hass.states.get("live_conversation.openai_gpt_realtime_2_1") is not None
+    assert hass.states.get("conversation.openai_gpt_realtime_2_1") is not None
 
 
 async def test_reconfigure_live_agent(
