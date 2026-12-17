@@ -23,6 +23,8 @@ class AgentInfo:
     supports_streaming: bool
     supports_audio_input: bool = False
     supports_audio_output: bool = False
+    supports_live: bool = False
+    supports_text: bool = True
 
 
 @dataclass(frozen=True, slots=True)

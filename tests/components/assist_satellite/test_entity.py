@@ -9,7 +9,7 @@ import probatio
 import pytest
 from pytest_homeassistant.common import MockUser
 
-from homeassistant.components import conversation, live_conversation, stt
+from homeassistant.components import conversation, stt
 from homeassistant.components.assist_pipeline import (
     OPTION_PREFERRED,
     AudioSettings,
@@ -43,7 +43,7 @@ from homeassistant.exceptions import (
 from . import ENTITY_ID
 from .conftest import MockAssistSatellite
 
-from tests.components.live_conversation.common import (
+from tests.components.conversation.common import (
     LIVE_AGENT_ID,
     MockLiveConversationEntity,
     async_setup_live_agent,
@@ -1582,16 +1582,11 @@ async def test_live_conversation_entity_without_live_session_feature(
     service: str,
     service_data: dict[str, str],
 ) -> None:
-    """Test a live conversation entity on a satellite without live sessions."""
-    await async_update_pipeline(
-        hass, async_get_pipeline(hass), conversation_engine="conversation.some_llm"
-    )
+    """Test an entity that takes no text on a satellite without live sessions."""
+    await async_setup_live_agent(hass, MockLiveConversationEntity())
 
     with (
-        patch(
-            "homeassistant.components.assist_satellite.entity.async_is_live_conversation_entity",
-            return_value=True,
-        ),
+        patch.object(entity, "_resolve_pipeline", return_value=LIVE_AGENT_ID),
         pytest.raises(ServiceValidationError) as err,
     ):
         await hass.services.async_call(
@@ -1607,6 +1602,29 @@ async def test_live_conversation_entity_without_live_session_feature(
     assert entity.state == AssistSatelliteState.IDLE
 
 
+async def test_live_conversation_entity_with_text_without_live_session_feature(
+    hass: HomeAssistant, init_components: ConfigEntry, entity: MockAssistSatellite
+) -> None:
+    """Test an entity that takes text on a satellite without live sessions."""
+    live_agent = MockLiveConversationEntity()
+    live_agent._attr_supported_features = conversation.ConversationEntityFeature.LIVE
+    await async_setup_live_agent(hass, live_agent)
+
+    with patch.object(entity, "_resolve_pipeline", return_value=LIVE_AGENT_ID):
+        await hass.services.async_call(
+            DOMAIN,
+            "start_conversation",
+            {
+                "entity_id": ENTITY_ID,
+                "start_media_id": "http://example.com/given.mp3",
+                "preannounce": False,
+            },
+            blocking=True,
+        )
+
+    assert len(entity.start_conversations) == 1
+
+
 async def test_accept_live_session(
     hass: HomeAssistant, init_components: ConfigEntry, entity: MockAssistSatellite
 ) -> None:
@@ -1615,7 +1633,7 @@ async def test_accept_live_session(
     start_messages: list[str | None] = []
 
     async def handler(
-        session: live_conversation.LiveSession, chat_log: conversation.ChatLog
+        session: conversation.LiveSession, chat_log: conversation.ChatLog
     ) -> None:
         start_messages.append(session.start_message)
         assert entity.state == AssistSatelliteState.LISTENING

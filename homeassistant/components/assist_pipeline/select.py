@@ -4,7 +4,7 @@ from collections.abc import Iterable
 from dataclasses import replace
 from typing import override
 
-from homeassistant.components import conversation, live_conversation
+from homeassistant.components import conversation
 from homeassistant.components.select import SelectEntity, SelectEntityDescription
 from homeassistant.const import EntityCategory, Platform
 from homeassistant.core import Event, EventStateChangedData, HomeAssistant, callback
@@ -39,7 +39,7 @@ def _pipeline_names(hass: HomeAssistant) -> dict[str, str]:
             names[pipeline.id] = pipeline.name
             used_names.add(pipeline.name)
     for state in sorted(
-        hass.states.async_all(live_conversation.DOMAIN), key=lambda state: state.name
+        hass.states.async_all(conversation.DOMAIN), key=lambda state: state.name
     ):
         # An entity that is not loaded keeps a state
         if (
@@ -151,9 +151,7 @@ class AssistPipelineSelect(SelectEntity, restore_state.RestoreEntity):
         self.async_on_remove(
             async_track_state_change_filtered(
                 self.hass,
-                TrackStates(
-                    False, set(), {conversation.DOMAIN, live_conversation.DOMAIN}
-                ),
+                TrackStates(False, set(), {conversation.DOMAIN}),
                 self._conversation_entity_updated,
             ).async_remove
         )
@@ -231,9 +229,7 @@ class AssistPipelineSelect(SelectEntity, restore_state.RestoreEntity):
         # runs.
         if not (
             self._pipeline_id is not None
-            and self._pipeline_id.startswith(
-                (f"{conversation.DOMAIN}.", f"{live_conversation.DOMAIN}.")
-            )
+            and self._pipeline_id.startswith(f"{conversation.DOMAIN}.")
             and er.async_get(self.hass).async_get(self._pipeline_id)
         ):
             self._pipeline_id = None

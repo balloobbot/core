@@ -32,7 +32,7 @@ from homeassistant.helpers import chat_session, device_registry as dr, intent
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.setup import async_setup_component
 
-from tests.components.live_conversation.common import (
+from tests.components.conversation.common import (
     MockLiveConversationEntity,
     async_setup_live_agent,
 )
