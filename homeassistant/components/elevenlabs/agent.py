@@ -1,4 +1,4 @@
-"""ElevenLabs agents that hold the live sessions of live conversation entities."""
+"""ElevenLabs agents that hold the live sessions of conversation entities."""
 
 from elevenlabs import AsyncElevenLabs
 from elevenlabs.types import AgentPlatformSettingsRequestModel, ConversationalConfig
@@ -61,7 +61,7 @@ AGENT_PLATFORM_SETTINGS = {
 
 
 async def async_create_agent(client: AsyncElevenLabs, name: str) -> str:
-    """Create the agent of a live conversation entity and return its ID."""
+    """Create the agent of a conversation entity and return its ID."""
     response = await client.conversational_ai.agents.create(
         name=f"Home Assistant: {name}",
         conversation_config=ConversationalConfig.model_validate(

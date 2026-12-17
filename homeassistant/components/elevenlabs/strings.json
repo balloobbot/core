@@ -32,13 +32,13 @@
       "abort": {
         "entry_not_loaded": "The ElevenLabs integration is not loaded. Load it and try again."
       },
-      "entry_type": "Live conversation entity",
+      "entry_type": "Conversation entity",
       "error": {
         "cannot_create_agent": "Home Assistant could not create an agent in your ElevenLabs account. Make sure that the API key has write access to ElevenLabs Agents."
       },
       "initiate_flow": {
-        "reconfigure": "Reconfigure live conversation entity",
-        "user": "Add live conversation entity"
+        "reconfigure": "Reconfigure conversation entity",
+        "user": "Add conversation entity"
       },
       "step": {
         "init": {
@@ -55,7 +55,7 @@
             "prompt": "Instruct how the LLM should respond. This can be a template.",
             "voice": "The voice that speaks."
           },
-          "description": "A live conversation entity holds live sessions, like a phone call. Home Assistant creates an agent for it in your ElevenLabs account. ElevenLabs bills a live session by the minute."
+          "description": "A conversation entity for live sessions, like a phone call. It takes no text. Home Assistant creates an agent for it in your ElevenLabs account. ElevenLabs bills a live session by the minute."
         }
       }
     }
