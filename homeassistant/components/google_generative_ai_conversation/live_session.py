@@ -1,10 +1,10 @@
-"""Live conversation support for the Google Generative AI Conversation integration."""
+"""Live sessions for the Google Generative AI Conversation integration."""
 
 import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import AsyncExitStack, suppress
 import os
-from typing import TYPE_CHECKING, override
+from typing import TYPE_CHECKING
 
 from google.genai.errors import APIError
 from google.genai.live import AsyncSession
@@ -23,24 +23,26 @@ from google.genai.types import (
 )
 from websockets.exceptions import WebSocketException
 
-from homeassistant.components import conversation, live_conversation, tts
-from homeassistant.config_entries import ConfigSubentry
+from homeassistant.components import conversation, tts
 from homeassistant.const import CONF_LLM_HASS_API, CONF_PROMPT
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import llm
-from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.util.ulid import ulid_now
 
-from . import GoogleGenerativeAIConfigEntry
 from .const import CONF_VOICE, DOMAIN, LIVE_MODEL, LOGGER, TIMEOUT_MILLIS
-from .conversation import LIVE_OUTPUT_FORMAT, MS_PER_AUDIO_CHUNK
 from .entity import (
     ERROR_GETTING_RESPONSE,
     GoogleGenerativeAILLMBaseEntity,
     _format_tool,
     _validate_tool_results,
 )
+
+# The Live API speaks 24 kHz 16-bit mono PCM
+LIVE_OUTPUT_FORMAT = tts.PcmFormat(sample_rate=24000, sample_width=2, channels=1)
+
+# Google recommends chunks of 20 to 40 ms; the pipeline sends 10 ms
+MS_PER_AUDIO_CHUNK = 40
 
 # Input that makes the model speak first in a live session
 LIVE_START_MESSAGE_PROMPT = (
@@ -74,36 +76,11 @@ LIVE_LEAD_IN_LEVEL = 50
 LIVE_FINISH_TIMEOUT = 20
 
 
-async def async_setup_entry(
-    hass: HomeAssistant,
-    config_entry: GoogleGenerativeAIConfigEntry,
-    async_add_entities: AddConfigEntryEntitiesCallback,
-) -> None:
-    """Set up live conversation entities."""
-    for subentry in config_entry.subentries.values():
-        if subentry.subentry_type != "live":
-            continue
+class GoogleGenerativeAILiveSessionMixin(GoogleGenerativeAILLMBaseEntity):
+    """Live sessions with the Live API, for a conversation entity."""
 
-        async_add_entities(
-            [GoogleGenerativeAILiveSessionEntity(config_entry, subentry)],
-            config_subentry_id=subentry.subentry_id,
-        )
-
-
-class GoogleGenerativeAILiveSessionEntity(
-    live_conversation.LiveConversationEntity, GoogleGenerativeAILLMBaseEntity
-):
-    """Google Generative AI entity that holds live sessions with the Live API."""
-
-    def __init__(
-        self, entry: GoogleGenerativeAIConfigEntry, subentry: ConfigSubentry
-    ) -> None:
-        """Initialize the entity."""
-        super().__init__(entry, subentry, LIVE_MODEL)
-
-    @override
     async def async_handle_live_session(
-        self, session: live_conversation.LiveSession, chat_log: conversation.ChatLog
+        self, session: conversation.LiveSession, chat_log: conversation.ChatLog
     ) -> None:
         """Hold a live session on one connection to the Live API."""
         options = self.subentry.data
@@ -129,7 +106,7 @@ class GoogleGenerativeAILiveSessionEntity(
                     connection = await stack.enter_async_context(
                         self._genai_client.aio.live.connect(
                             model=LIVE_MODEL,
-                            config=self._create_live_config(chat_log),
+                            config=self._create_live_session_config(chat_log),
                         )
                     )
             except (APIError, OSError, WebSocketException) as err:
@@ -144,8 +121,10 @@ class GoogleGenerativeAILiveSessionEntity(
                 LOGGER.error("Error in the Live session: %r", err)
                 raise HomeAssistantError(ERROR_GETTING_RESPONSE) from err
 
-    def _create_live_config(self, chat_log: conversation.ChatLog) -> LiveConnectConfig:
-        """Create the configuration of a Live session."""
+    def _create_live_session_config(
+        self, chat_log: conversation.ChatLog
+    ) -> LiveConnectConfig:
+        """Create the configuration of the connection for a live session."""
         config = LiveConnectConfig(
             # Native audio models only respond with audio; the text of the
             # response is the transcription of their speech
@@ -180,7 +159,7 @@ class _LiveSession:
         hass: HomeAssistant,
         chat_log: conversation.ChatLog,
         agent_id: str,
-        session: live_conversation.LiveSession,
+        session: conversation.LiveSession,
     ) -> None:
         """Initialize the session."""
         self._hass = hass

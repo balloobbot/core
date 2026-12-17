@@ -22,7 +22,21 @@ class ConversationEntityFeature(IntFlag):
     CONTROL = 1
     AUDIO_INPUT = 2
     AUDIO_OUTPUT = 4
+    LIVE = 8
+    NO_TEXT = 16
 
+
+LIVE_SESSION_PROMPT = (
+    "You are in a live voice call with the user. "
+    "Keep your answers short, as in a spoken conversation. "
+    "The user can interrupt you. Then stop and listen, the call continues. "
+    "Unless another instruction says when the call ends: end the call only "
+    "after the user says goodbye or asks to end it. Then say goodbye and call "
+    "the hang_up tool."
+)
+
+# Seconds that an entity has to return after the user ended a live session
+LIVE_SESSION_CLOSE_TIMEOUT = 5
 
 METADATA_CUSTOM_SENTENCE = "hass_custom_sentence"
 METADATA_CUSTOM_FILE = "hass_custom_file"

@@ -14,6 +14,7 @@ from homeassistant.core import Context, HomeAssistant
 from homeassistant.setup import async_setup_component
 
 from . import MockAgent
+from .common import MockLiveConversationEntity, async_setup_live_agent
 
 
 @pytest.fixture
@@ -80,3 +81,18 @@ async def init_components(hass: HomeAssistant):
     agent = async_get_agent(hass)
     assert isinstance(agent, default_agent.DefaultAgent)
     agent.fuzzy_matching = False
+
+
+@pytest.fixture
+def mock_live_agent() -> MockLiveConversationEntity:
+    """Mock live conversation entity."""
+    return MockLiveConversationEntity()
+
+
+@pytest.fixture
+async def init_live_agent(
+    hass: HomeAssistant, mock_live_agent: MockLiveConversationEntity
+) -> MockConfigEntry:
+    """Set up the mock live conversation entity."""
+    assert await async_setup_component(hass, "homeassistant", {})
+    return await async_setup_live_agent(hass, mock_live_agent)

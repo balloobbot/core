@@ -414,19 +414,22 @@ class AssistSatelliteEntity(entity.Entity):
     def _async_starts_live_session(self) -> bool:
         """Return whether the satellite starts a conversation as a live session.
 
-        Raise if a live conversation entity is selected and the satellite does
-        not support live sessions.
+        Raise if a live conversation entity that takes no text is selected and
+        the satellite does not support live sessions.
         """
-        if not async_is_live_conversation_entity(self.hass, self._resolve_pipeline()):
+        pipeline_id = self._resolve_pipeline()
+        if not async_is_live_conversation_entity(self.hass, pipeline_id):
             return False
-        if not (
-            (self.supported_features or 0) & AssistSatelliteEntityFeature.LIVE_SESSION
-        ):
+        if (self.supported_features or 0) & AssistSatelliteEntityFeature.LIVE_SESSION:
+            return True
+        agent_info = conversation.async_get_agent_info(self.hass, pipeline_id)
+        if agent_info is None or not agent_info.supports_text:
             raise ServiceValidationError(
                 translation_domain=DOMAIN,
                 translation_key="live_session_not_supported",
             )
-        return True
+        # The satellite uses the entity for voice commands
+        return False
 
     async def async_internal_ask_question(
         self,
