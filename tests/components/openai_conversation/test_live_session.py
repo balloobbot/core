@@ -495,10 +495,13 @@ async def test_interrupt(
         _audio("resp_1", "item_2", b"late audio"),
         _transcript_done("resp_1", "item_1", "Once upon a time"),
         _transcript_done("resp_1", "item_2", "there was a dragon. It learned to bake."),
+        _audio("resp_1", "item_3", b"late audio"),
+        _transcript_done("resp_1", "item_3", "Its bread was black."),
         _response_done(
             "resp_1",
             _message("item_1", "Once upon a time"),
             _message("item_2", "there was a dragon. It learned to bake."),
+            _message("item_3", "Its bread was black."),
             status="cancelled",
         ),
         _committed("user_2"),
@@ -537,7 +540,7 @@ async def test_interrupt_after_response(
     audio_input: MockAudioInput,
     audio_output: Mock,
 ) -> None:
-    """Test the user talks over speech of a response that the model ended."""
+    """Test the user talks over a response that waits for the chat log."""
     audio_output.async_clear.return_value = 12000
 
     task = hass.async_create_task(conversation.async_converse_live(hass, live_session))
@@ -563,11 +566,63 @@ async def test_interrupt_after_response(
     mock_connection.conversation.item.truncate.assert_awaited_once_with(
         item_id="item_1", content_index=0, audio_end_ms=750
     )
-    # The chat log already had the transcript of the response
+    # The chat log has the part of the response that the user heard
     assert _chat_log_content(chat_log) == [
         ("user", "Tell me a story."),
-        ("assistant", "Once upon a time"),
+        ("assistant", "Once upon a"),
     ]
+
+
+@pytest.mark.usefixtures("mock_init_live_component", "mock_connect")
+async def test_interrupt_response_in_chat_log(
+    hass: HomeAssistant,
+    chat_log: conversation.ChatLog,
+    mock_connection: MockRealtimeConnection,
+    live_session: conversation.LiveSession,
+    audio_input: MockAudioInput,
+    audio_output: Mock,
+) -> None:
+    """Test the user talks over a response that the chat log already has."""
+    story = "Once upon a time there was a dragon that learned to bake."
+    # The model sent 10 seconds of speech, the user heard 2 seconds
+    audio_output.async_clear.return_value = 384000
+
+    task = hass.async_create_task(conversation.async_converse_live(hass, live_session))
+    mock_connection.receive(
+        _committed("user_1"),
+        _user_transcript("user_1", "Tell me a story."),
+        _response_created("resp_1"),
+        _audio("resp_1", "item_1", bytes(480000)),
+        _transcript_done("resp_1", "item_1", story),
+        _response_done("resp_1", _message("item_1", story)),
+    )
+    await _async_wait_for(lambda: len(_chat_log_content(chat_log)) == 2)
+    assert _chat_log_content(chat_log)[1] == ("assistant", story)
+
+    mock_connection.receive(
+        _speech_started("user_2"),
+        _committed("user_2"),
+        _user_transcript("user_2", "Stop."),
+        _response_created("resp_2"),
+        _audio("resp_2", "item_2", b"okay"),
+        _transcript_done("resp_2", "item_2", "Okay."),
+        _response_done("resp_2", _message("item_2", "Okay.")),
+    )
+    await _async_wait_for(lambda: audio_output.async_write.call_count == 2)
+    audio_input.end()
+    await task
+
+    audio_output.async_clear.assert_called_once_with()
+    mock_connection.conversation.item.truncate.assert_awaited_once_with(
+        item_id="item_1", content_index=0, audio_end_ms=2000
+    )
+    assert _chat_log_content(chat_log) == [
+        ("user", "Tell me a story."),
+        ("assistant", "Once upon"),
+        ("user", "Stop."),
+        ("assistant", "Okay."),
+    ]
+    assert chat_log.content[2].agent_id == AGENT_ID
 
 
 @pytest.mark.usefixtures("mock_init_live_component", "mock_connect")
