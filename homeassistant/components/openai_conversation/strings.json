@@ -183,6 +183,9 @@
         "entry_not_loaded": "[%key:component::openai_conversation::config_subentries::conversation::abort::entry_not_loaded%]"
       },
       "entry_type": "Live conversation agent",
+      "error": {
+        "model_not_supported": "[%key:component::openai_conversation::config_subentries::conversation::error::model_not_supported%]"
+      },
       "initiate_flow": {
         "reconfigure": "Reconfigure live conversation agent",
         "user": "Add live conversation agent"

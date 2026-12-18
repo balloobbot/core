@@ -78,6 +78,7 @@ from .const import (
     DEFAULT_STT_PROMPT,
     DEFAULT_TTS_NAME,
     DOMAIN,
+    LIVE_API_MODEL_PREFIX,
     LIVE_MODELS,
     LIVE_VOICES,
     RECOMMENDED_AI_TASK_OPTIONS,
@@ -941,6 +942,11 @@ class OpenAISubentryLiveFlowHandler(ConfigSubentryFlow):
     ) -> SubentryFlowResult:
         """Handle reconfiguration of a subentry."""
         self.options = self._get_reconfigure_subentry().data.copy()
+        if not self.options.get(CONF_CHAT_MODEL, RECOMMENDED_LIVE_MODEL).startswith(
+            LIVE_API_MODEL_PREFIX
+        ):
+            # The entity uses this model in place of a model of another API
+            self.options[CONF_CHAT_MODEL] = RECOMMENDED_LIVE_MODEL
         return await self.async_step_init()
 
     async def async_step_init(
@@ -950,18 +956,23 @@ class OpenAISubentryLiveFlowHandler(ConfigSubentryFlow):
         if self._get_entry().state is not ConfigEntryState.LOADED:
             return self.async_abort(reason="entry_not_loaded")
 
+        errors: dict[str, str] = {}
         if user_input is not None:
             # The input replaces the options, because a field that the user
             # made empty is not in the input
-            if self._is_new:
+            if not user_input[CONF_CHAT_MODEL].startswith(LIVE_API_MODEL_PREFIX):
+                errors[CONF_CHAT_MODEL] = "model_not_supported"
+                self.options = user_input
+            elif self._is_new:
                 return self.async_create_entry(
                     title=user_input.pop(CONF_NAME), data=user_input
                 )
-            return self.async_update_and_abort(
-                self._get_entry(),
-                self._get_reconfigure_subentry(),
-                data=user_input,
-            )
+            else:
+                return self.async_update_and_abort(
+                    self._get_entry(),
+                    self._get_reconfigure_subentry(),
+                    data=user_input,
+                )
 
         options = self.options
         llm_apis = llm.async_get_apis(self.hass)
@@ -990,7 +1001,9 @@ class OpenAISubentryLiveFlowHandler(ConfigSubentryFlow):
                     CONF_CHAT_MODEL, default=RECOMMENDED_LIVE_MODEL
                 ): SelectSelector(
                     SelectSelectorConfig(
-                        options=list(LIVE_MODELS), mode=SelectSelectorMode.DROPDOWN
+                        options=list(LIVE_MODELS),
+                        mode=SelectSelectorMode.DROPDOWN,
+                        custom_value=True,
                     )
                 ),
                 probatio.Optional(
@@ -1020,6 +1033,7 @@ class OpenAISubentryLiveFlowHandler(ConfigSubentryFlow):
                     ],
                 },
             ),
+            errors=errors,
         )
 
 
