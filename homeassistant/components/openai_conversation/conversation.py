@@ -31,7 +31,7 @@ from .const import (
     RECOMMENDED_LIVE_VOICE,
 )
 from .entity import OpenAIBaseLLMEntity
-from .live_api_session import OpenAILiveAPISession
+from .live_api_session import OpenAILiveAPISession, async_close_session
 from .live_session import CONNECT_TIMEOUT, ERROR_TALKING_TO_OPENAI, OpenAILiveSession
 
 PARALLEL_UPDATES = 0
@@ -180,7 +180,9 @@ class OpenAILiveConversationEntity(
                 voice,
             )
             await self._async_hold_live_session(
-                client.live.connect().enter, live_api_session.async_run
+                client.live.connect().enter,
+                live_api_session.async_run,
+                async_close_session,
             )
             return
         live_session = OpenAILiveSession(
@@ -196,6 +198,7 @@ class OpenAILiveConversationEntity(
         self,
         connect: Callable[[], Awaitable[_ConnectionT]],
         run: Callable[[_ConnectionT], Awaitable[None]],
+        close_session: Callable[[_ConnectionT], Awaitable[None]] | None = None,
     ) -> None:
         """Connect to the API and hold the session on the connection."""
         try:
@@ -213,16 +216,23 @@ class OpenAILiveConversationEntity(
             LOGGER.error("Error in the live session: %r", err)
             raise HomeAssistantError(ERROR_TALKING_TO_OPENAI) from err
         finally:
-            # The API takes about 2 seconds to confirm that the connection
-            # closes. The caller does not wait for it.
+            # The API takes about 2 seconds to confirm that its session and
+            # the connection close. The caller does not wait for it.
             self.entry.async_create_background_task(
-                self.hass, _async_close(connection), "openai_live_close"
+                self.hass,
+                _async_close(connection, close_session),
+                "openai_live_close",
             )
 
 
-async def _async_close(
-    connection: AsyncRealtimeConnection | AsyncLiveConnection,
+async def _async_close[_ConnectionT: (AsyncRealtimeConnection, AsyncLiveConnection)](
+    connection: _ConnectionT,
+    close_session: Callable[[_ConnectionT], Awaitable[None]] | None,
 ) -> None:
-    """Close the connection of a live session that ended."""
+    """Close the session of the API and the connection of a live session that ended."""
     with suppress(openai.OpenAIError, OSError, WebSocketException):
-        await connection.close()
+        try:
+            if close_session is not None:
+                await close_session(connection)
+        finally:
+            await connection.close()

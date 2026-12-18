@@ -3,6 +3,7 @@
 import asyncio
 import base64
 from collections.abc import AsyncGenerator, AsyncIterator, Generator
+import logging
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, Mock, call, patch
 
@@ -64,10 +65,15 @@ class MockLiveConnection:
         self.closed = False
         self.session = Mock(
             start=AsyncMock(),
+            close=AsyncMock(side_effect=self._close_session),
             input_audio=Mock(append=AsyncMock()),
             thinking=Mock(append=AsyncMock()),
         )
         self.response = Mock(create=AsyncMock(), item=Mock(create=AsyncMock()))
+
+    def _close_session(self) -> None:
+        """Close the session, as the API does when the entity asks for it."""
+        self.receive(_audio(SILENCE), _session_closed("close_requested", 62))
 
     async def close(self) -> None:
         """Close the connection from the side of the entity."""
@@ -208,6 +214,21 @@ def _function_call(call_id: str, name: str, arguments: str) -> dict[str, Any]:
     )
 
 
+def _delegation_created() -> dict[str, Any]:
+    """Return the start of the work of the backend model."""
+    return {
+        "type": "session.delegation.created",
+        "event_id": "event",
+        "offset_ms": 9000,
+        "delegation": {
+            "id": "item_1",
+            "type": "delegation",
+            "response_id": "resp_1",
+            "target": "responses",
+        },
+    }
+
+
 def _backend_message(text: str) -> dict[str, Any]:
     """Return the answer of the backend model. The live model says it."""
     return _backend(
@@ -258,6 +279,17 @@ def _error(message: str, client_event_id: str | None = None) -> dict[str, Any]:
             "message": message,
             "client_event_id": client_event_id,
         },
+    }
+
+
+def _session_closed(reason: str, seconds: int) -> dict[str, Any]:
+    """Return the end of the session of the API, with its usage."""
+    return {
+        "type": "session.closed",
+        "event_id": "event",
+        "reason": reason,
+        "session": STARTED["session"],
+        "usage": {"seconds": seconds},
     }
 
 
@@ -576,6 +608,7 @@ async def test_tool_call(
     # The text of the backend model is not what the user heard
     assert _chat_log_content(chat_log) == [
         ("user", "What is the weather in Paris and London?"),
+        ("assistant", "Let me check."),
         (
             "tool_calls",
             [
@@ -585,7 +618,163 @@ async def test_tool_call(
         ),
         ("tool_result", "get_weather", {"weather": "sunny"}),
         ("tool_result", "get_weather", {"weather": "sunny"}),
-        ("assistant", "Let me check. Both are sunny."),
+        ("assistant", "Both are sunny."),
+    ]
+
+
+@pytest.fixture
+def weather_api(
+    hass: HomeAssistant, live_session: conversation.LiveSession, audio_output: Mock
+) -> None:
+    """Give the session an API with a tool that returns the weather."""
+    live_session.llm_api = llm.StaticAPI(
+        hass=hass,
+        id="doorbell",
+        name="Doorbell",
+        api_prompt="You answer the door.",
+        tools=[conversation.LiveHangUpTool(audio_output), WeatherTool()],
+    )
+
+
+@pytest.mark.usefixtures("mock_init_live_component", "mock_connect", "weather_api")
+async def test_speech_before_tool_call(
+    hass: HomeAssistant,
+    chat_log: conversation.ChatLog,
+    mock_connection: MockLiveConnection,
+    live_session: conversation.LiveSession,
+    audio_input: MockAudioInput,
+) -> None:
+    """Test the chat log has what the model said before a tool call before it.
+
+    The events have the order of the weather request in a real session.
+    """
+    task = hass.async_create_task(conversation.async_converse_live(hass, live_session))
+    mock_connection.receive(
+        _user_transcript(" What is the weather"),
+        _user_transcript(" in Paris right now"),
+        _delegation_created(),
+        _function_call("call_1", "get_weather", '{"location":"Paris"}'),
+        _audio(SPEECH),
+        _transcript(" Let me"),
+        _response_completed(),
+        _transcript(" check"),
+    )
+    await _async_wait_for(lambda: mock_connection.response.create.await_count == 1)
+    # The model says the rest of its sentence while the backend model answers
+    mock_connection.receive(
+        _transcript(" that"),
+        _transcript(" real"),
+        _backend_message("It is sunny in Paris."),
+        _transcript(" quick"),
+        _response_completed(),
+        _transcript("."),
+        _transcript(" It's sunny"),
+        _transcript(" in Paris right now."),
+    )
+    await mock_connection.async_wait_received()
+    audio_input.end()
+    await task
+
+    assert _chat_log_content(chat_log) == [
+        ("user", "What is the weather in Paris right now"),
+        ("assistant", "Let me check that real quick."),
+        ("tool_calls", [("get_weather", {"location": "Paris"})]),
+        ("tool_result", "get_weather", {"weather": "sunny"}),
+        ("assistant", "It's sunny in Paris right now."),
+    ]
+
+
+@pytest.mark.usefixtures("mock_init_live_component", "mock_connect", "weather_api")
+@pytest.mark.parametrize(
+    ("events", "before_tool_call", "after_tool_result"),
+    [
+        pytest.param(
+            [
+                _backend_message("It is sunny."),
+                _response_completed(),
+                _transcript(". It's sunny."),
+            ],
+            "Let me check.",
+            "It's sunny.",
+            id="sentence_ends_in_first_text_of_answer",
+        ),
+        pytest.param(
+            [
+                _backend({"type": "response.failed", "response": {"id": "resp_1"}}),
+                _transcript(" Sorry, that did not work."),
+            ],
+            "Let me check",
+            "Sorry, that did not work.",
+            id="backend_failed",
+        ),
+    ],
+)
+async def test_speech_after_tool_call(
+    hass: HomeAssistant,
+    chat_log: conversation.ChatLog,
+    mock_connection: MockLiveConnection,
+    live_session: conversation.LiveSession,
+    audio_input: MockAudioInput,
+    events: list[dict[str, Any]],
+    before_tool_call: str,
+    after_tool_result: str,
+) -> None:
+    """Test what the model says after the backend model answered is after the result."""
+    task = hass.async_create_task(conversation.async_converse_live(hass, live_session))
+    mock_connection.receive(
+        _user_transcript(" What is the weather in Paris?"),
+        _transcript(" Let me check"),
+        _function_call("call_1", "get_weather", '{"location":"Paris"}'),
+        _response_completed(),
+    )
+    await _async_wait_for(lambda: mock_connection.response.create.await_count == 1)
+    mock_connection.receive(*events)
+    await mock_connection.async_wait_received()
+    audio_input.end()
+    await task
+
+    assert _chat_log_content(chat_log) == [
+        ("user", "What is the weather in Paris?"),
+        ("assistant", before_tool_call),
+        ("tool_calls", [("get_weather", {"location": "Paris"})]),
+        ("tool_result", "get_weather", {"weather": "sunny"}),
+        ("assistant", after_tool_result),
+    ]
+
+
+@pytest.mark.usefixtures("mock_init_live_component", "mock_connect", "weather_api")
+async def test_speech_long_after_tool_call(
+    hass: HomeAssistant,
+    chat_log: conversation.ChatLog,
+    mock_connection: MockLiveConnection,
+    live_session: conversation.LiveSession,
+    audio_input: MockAudioInput,
+) -> None:
+    """Test what the model says after it was quiet is after the tool result."""
+    with patch(f"{LIVE_API_SESSION}.TRANSCRIPT_IDLE_SECONDS", 0.01):
+        task = hass.async_create_task(
+            conversation.async_converse_live(hass, live_session)
+        )
+        mock_connection.receive(
+            _user_transcript(" What is the weather in Paris?"),
+            _transcript(" One moment"),
+            _function_call("call_1", "get_weather", '{"location":"Paris"}'),
+            _response_completed(),
+        )
+        await _async_wait_for(lambda: mock_connection.response.create.await_count == 1)
+        await asyncio.sleep(0.05)
+        # The backend model did not answer yet
+        mock_connection.receive(_transcript(" Still working on it."))
+        await mock_connection.async_wait_received()
+        audio_input.end()
+        await task
+
+    assert _chat_log_content(chat_log) == [
+        ("user", "What is the weather in Paris?"),
+        ("assistant", "One moment"),
+        ("tool_calls", [("get_weather", {"location": "Paris"})]),
+        ("tool_result", "get_weather", {"weather": "sunny"}),
+        ("assistant", "Still working on it."),
     ]
 
 
@@ -706,13 +895,20 @@ async def test_hang_up(
         # The API has no event for the end of the speech
         assert not task.done()
         mock_connection.receive(
-            _audio(SILENCE), _audio(SPEECH), _transcript(" Goodbye.")
+            _backend_message(""),
+            _response_completed(),
+            _audio(SILENCE),
+            _audio(SPEECH),
+            _transcript(" Goodbye"),
+            _transcript("."),
         )
         await mock_connection.async_wait_received()
         assert not task.done()
         # The session ends when the model is quiet
         await task
 
+    await _async_wait_for(lambda: mock_connection.closed)
+    mock_connection.session.close.assert_awaited_once_with()
     audio_output.async_hang_up.assert_called_once_with()
     assert audio_output.async_write.call_args_list == [
         call(SPEECH),
@@ -729,9 +925,10 @@ async def test_hang_up(
     )
     assert _chat_log_content(chat_log) == [
         ("user", "Bye."),
+        ("assistant", "Sure."),
         ("tool_calls", [("hang_up", {})]),
         ("tool_result", "hang_up", {"success": True}),
-        ("assistant", "Sure. Goodbye."),
+        ("assistant", "Goodbye."),
     ]
 
 
@@ -903,16 +1100,7 @@ async def test_connect_error(
         ),
         pytest.param(
             True,
-            [
-                {
-                    "type": "session.closed",
-                    "event_id": "event",
-                    "reason": "expired",
-                    "session": STARTED["session"],
-                    "usage": {"seconds": 7200},
-                },
-                None,
-            ],
+            [_session_closed("expired", 7200), None],
             "Error talking to OpenAI",
             id="session_closed",
         ),
@@ -938,6 +1126,7 @@ async def test_api_error(
 
     # The entity does not wait until the connection is closed
     await _async_wait_for(lambda: mock_connection.closed)
+    mock_connection.session.close.assert_awaited_once_with()
     # The session did not wait for the audio of the user to end
     audio_input.end()
 
@@ -959,6 +1148,61 @@ async def test_session_does_not_start(
 
     audio_output.async_start.assert_not_called()
     await _async_wait_for(lambda: mock_connection.closed)
+
+
+@pytest.mark.usefixtures("mock_init_live_component", "mock_connect")
+async def test_session_close(
+    hass: HomeAssistant,
+    mock_connection: MockLiveConnection,
+    live_session: conversation.LiveSession,
+    audio_input: MockAudioInput,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Test the entity closes the session of the API and does not wait for it."""
+    caplog.set_level(
+        logging.DEBUG, logger="homeassistant.components.openai_conversation"
+    )
+    mock_connection.session.close.side_effect = None
+    audio_input.end()
+
+    await conversation.async_converse_live(hass, live_session)
+
+    await _async_wait_for(lambda: mock_connection.session.close.await_count == 1)
+    mock_connection.session.close.assert_awaited_once_with()
+    # The connection stays open for the answer of the API
+    assert not mock_connection.closed
+    mock_connection.receive(_audio(SILENCE), _session_closed("close_requested", 62))
+    await _async_wait_for(lambda: mock_connection.closed)
+    assert (
+        "The Live API closed the session (close_requested) after 62 seconds"
+        in caplog.text
+    )
+
+
+@pytest.mark.usefixtures("mock_init_live_component", "mock_connect")
+@pytest.mark.parametrize(
+    "close_error",
+    [
+        pytest.param(None, id="no_answer"),
+        pytest.param(ConnectionClosedError(None, None), id="connection_lost"),
+    ],
+)
+async def test_session_close_fails(
+    hass: HomeAssistant,
+    mock_connection: MockLiveConnection,
+    live_session: conversation.LiveSession,
+    audio_input: MockAudioInput,
+    close_error: Exception | None,
+) -> None:
+    """Test the entity closes the connection when the API does not close the session."""
+    mock_connection.session.close.side_effect = close_error
+    audio_input.end()
+
+    with patch(f"{LIVE_API_SESSION}.SESSION_CLOSE_TIMEOUT", 0.01):
+        await conversation.async_converse_live(hass, live_session)
+        await _async_wait_for(lambda: mock_connection.closed)
+
+    mock_connection.session.close.assert_awaited_once_with()
 
 
 @pytest.mark.usefixtures("mock_init_live_component", "mock_connect")
@@ -1015,6 +1259,7 @@ async def test_cancel_during_tool_call(
 
     # The entity does not wait until the connection is closed
     await _async_wait_for(lambda: mock_connection.closed)
+    mock_connection.session.close.assert_awaited_once_with()
     # Each tool call has a result, and the chat log has all that was said
     assert _chat_log_content(chat_log) == [
         ("user", "What is the weather in Paris?"),

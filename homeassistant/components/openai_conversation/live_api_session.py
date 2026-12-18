@@ -3,8 +3,10 @@
 import asyncio
 import base64
 from collections.abc import Callable
+from dataclasses import dataclass, replace
 import json
-from typing import Any, Final, Literal, cast
+import re
+from typing import TYPE_CHECKING, Any, Final, Literal, cast
 
 import audioop  # pylint: disable=deprecated-module
 from openai.resources.live.live import AsyncLiveConnection
@@ -100,8 +102,10 @@ SPEECH_RMS = 50
 SPEECH_TAIL_SECONDS = 0.3
 
 # The API has no event for the end of a turn. A transcript goes to the chat
-# log when it did not grow for this number of seconds.
+# log when it did not grow for this number of seconds, or before tool calls.
 TRANSCRIPT_IDLE_SECONDS = 1.5
+# The marks that end a sentence in a transcript
+SENTENCE_END = re.compile(r"[.!?…。！？।]+")
 
 # The API has no event for the end of a response. After a hang up, the model
 # starts its last words up to 1.8 seconds after the tool call.
@@ -111,8 +115,21 @@ HANG_UP_TIMEOUT = 15
 
 # The API reports an error in a command with the ID of that command
 SESSION_START_EVENT_ID = "session_start"
+# Seconds that the API gets to confirm that the session closed. It takes 0.7.
+SESSION_CLOSE_TIMEOUT = 5
 
 type _Role = Literal["user", "assistant"]
+
+
+@dataclass(slots=True)
+class _Filler:
+    """What the model says while the backend model works, such as "Let me check"."""
+
+    transcript: str
+    answered: bool = False
+    """True when the backend model gave its answer."""
+    content: conversation.AssistantContent | None = None
+    """Its content in the chat log."""
 
 
 class OpenAILiveAPISession:
@@ -153,9 +170,11 @@ class OpenAILiveAPISession:
         self._transcript_timers: dict[_Role, asyncio.TimerHandle] = {}
         # Tool calls of the response of the backend model that runs now
         self._tool_calls: list[llm.ToolInput] = []
+        # What the model said before the last tool calls, while it can grow
+        self._filler: _Filler | None = None
         # Content for the chat log, in the order of the conversation
         self._content: asyncio.Queue[
-            conversation.UserContent | conversation.AssistantContent
+            conversation.UserContent | conversation.AssistantContent | _Filler
         ] = asyncio.Queue()
         self._content_count = 0
         # Set while the chat log has all content
@@ -416,32 +435,84 @@ class OpenAILiveAPISession:
                 )
             if tool_calls := self._tool_calls:
                 self._tool_calls = []
-                # The user asked for it before the model called the tools
-                self._async_queue_transcript("user")
+                # The user heard and said this before the tool calls
+                for role in list(self._transcripts):
+                    if role == "user":
+                        self._async_queue_transcript(role)
+                    else:
+                        self._async_queue_filler()
                 self._async_queue_content(
                     conversation.AssistantContent(
                         agent_id=self._agent_id, tool_calls=tool_calls
                     )
                 )
+            elif (filler := self._filler) is not None:
+                # The live model has the answer now. It ends its sentence
+                # before it says the answer.
+                filler.answered = True
+                if SENTENCE_END.search(filler.transcript.rstrip()[-1:]):
+                    self._filler = None
         elif event_type in ("response.failed", "response.incomplete", "error"):
             LOGGER.warning("The backend model did not respond: %s", event)
             self._tool_calls = []
+            self._filler = None
 
     @callback
     def _async_add_transcript(self, role: _Role, delta: str) -> None:
         """Add a piece of what the user or the model says."""
-        self._transcripts[role] = self._transcripts.get(role, "") + delta
         if timer := self._transcript_timers.pop(role, None):
             timer.cancel()
         self._transcript_timers[role] = self._hass.loop.call_later(
             TRANSCRIPT_IDLE_SECONDS, self._async_queue_transcript, role
         )
+        if role == "assistant" and self._filler is not None:
+            delta = self._async_add_to_filler(self._filler, delta)
+        if delta:
+            self._transcripts[role] = self._transcripts.get(role, "") + delta
+
+    @callback
+    def _async_queue_filler(self) -> None:
+        """Queue what the model says now for the chat log. It can grow there.
+
+        The model says the rest of a filler during the tool calls, so that
+        text arrives after the chat log has the filler and the tool calls.
+        """
+        if not (transcript := self._transcripts.pop("assistant", "")).strip():
+            return
+        self._filler = _Filler(transcript)
+        self._async_queue_content(self._filler)
+
+    @callback
+    def _async_add_to_filler(self, filler: _Filler, delta: str) -> str:
+        """Add what the model says to its filler. Return the text after the filler."""
+        rest = ""
+        if filler.answered and (end := SENTENCE_END.search(delta)):
+            delta, rest = delta[: end.end()], delta[end.end() :]
+            self._filler = None
+        filler.transcript += delta
+        self._async_update_chat_log(filler)
+        return rest
+
+    @callback
+    def _async_update_chat_log(self, filler: _Filler) -> None:
+        """Give the chat log the text of a filler that it already has."""
+        transcript = filler.transcript.strip()
+        if (content := filler.content) is None or content.content == transcript:
+            return
+        log = self._chat_log.content
+        for index in reversed(range(len(log))):
+            if log[index] is content:
+                log[index] = filler.content = replace(content, content=transcript)
+                break
 
     @callback
     def _async_queue_transcript(self, role: _Role) -> None:
         """Queue what the user or the model said for the chat log."""
         if timer := self._transcript_timers.pop(role, None):
             timer.cancel()
+        if role == "assistant":
+            # The model was quiet, so its filler ended
+            self._filler = None
         if not (transcript := self._transcripts.pop(role, "").strip()):
             return
         if role == "user":
@@ -455,7 +526,8 @@ class OpenAILiveAPISession:
 
     @callback
     def _async_queue_content(
-        self, content: conversation.UserContent | conversation.AssistantContent
+        self,
+        content: conversation.UserContent | conversation.AssistantContent | _Filler,
     ) -> None:
         """Queue content for the chat log."""
         self._content_count += 1
@@ -466,7 +538,9 @@ class OpenAILiveAPISession:
         """Add the content of the conversation to the chat log, in its order."""
         while True:
             content = await self._content.get()
-            if isinstance(content, conversation.UserContent):
+            if isinstance(content, _Filler):
+                await self._async_add_filler(content)
+            elif isinstance(content, conversation.UserContent):
                 self._chat_log.async_add_user_content(content)
             elif content.tool_calls:
                 await self._async_call_tools(connection, content.tool_calls)
@@ -478,6 +552,17 @@ class OpenAILiveAPISession:
             self._content_count -= 1
             if not self._content_count:
                 self._written.set()
+
+    async def _async_add_filler(self, filler: _Filler) -> None:
+        """Add a filler to the chat log."""
+        async for content in self._chat_log.async_add_delta_content_stream(
+            self._agent_id, _async_one_delta({"content": filler.transcript.strip()})
+        ):
+            if TYPE_CHECKING:
+                assert isinstance(content, conversation.AssistantContent)
+            filler.content = content
+        # The filler can grow while the chat log takes it
+        self._async_update_chat_log(filler)
 
     async def _async_call_tools(
         self, connection: AsyncLiveConnection, tool_calls: list[llm.ToolInput]
@@ -554,10 +639,33 @@ class OpenAILiveAPISession:
             self._async_queue_transcript(role)
         while not self._content.empty():
             content = self._content.get_nowait()
-            if isinstance(content, conversation.UserContent):
+            if isinstance(content, _Filler):
+                self._chat_log.async_add_assistant_content_without_tools(
+                    conversation.AssistantContent(
+                        agent_id=self._agent_id, content=content.transcript.strip()
+                    )
+                )
+            elif isinstance(content, conversation.UserContent):
                 self._chat_log.async_add_user_content(content)
             elif not content.tool_calls:
                 self._chat_log.async_add_assistant_content_without_tools(content)
+
+
+async def async_close_session(connection: AsyncLiveConnection) -> None:
+    """Close the session of the API and wait for its answer, with the usage."""
+    await connection.session.close()
+    try:
+        async with asyncio.timeout(SESSION_CLOSE_TIMEOUT):
+            while not isinstance(event := await connection.recv(), SessionClosedEvent):
+                pass
+    except TimeoutError:
+        LOGGER.debug("The Live API did not confirm that the session closed")
+        return
+    LOGGER.debug(
+        "The Live API closed the session (%s) after %.0f seconds",
+        event.reason,
+        event.usage.seconds,
+    )
 
 
 def _format_backend_tool(
