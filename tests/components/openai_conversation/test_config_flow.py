@@ -1839,11 +1839,11 @@ async def test_creating_live_subentry(
 
     assert result.get("type") is FlowResultType.CREATE_ENTRY
     assert result.get("title") == "Front door"
-    # The backend model is an option of the models of the Live API
     assert result.get("data") == {
         CONF_PROMPT: "You answer the front door.",
         CONF_LLM_HASS_API: [llm.LLM_API_ASSIST],
-        CONF_CHAT_MODEL: "gpt-realtime-2.1",
+        CONF_CHAT_MODEL: "gpt-live-1.2",
+        CONF_BACKEND_MODEL: "gpt-6-luna",
         CONF_VOICE: "cedar",
     }
 
@@ -1907,7 +1907,11 @@ async def test_live_reconfigure(
 
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "reconfigure_successful"
-    assert subentry.data == {CONF_CHAT_MODEL: "gpt-realtime-2.1", CONF_VOICE: "marin"}
+    assert subentry.data == {
+        CONF_CHAT_MODEL: "gpt-live-1.2",
+        CONF_BACKEND_MODEL: "gpt-6-luna",
+        CONF_VOICE: "marin",
+    }
     assert subentry.title == "Front door"
     assert hass.states.get("conversation.front_door") is not None
 
@@ -1926,9 +1930,9 @@ async def test_live_reconfigure(
             id="live_api_backend",
         ),
         pytest.param(
-            {CONF_CHAT_MODEL: "gpt-realtime-2.1", CONF_BACKEND_MODEL: "gpt-6-sol"},
-            {CONF_CHAT_MODEL: "gpt-realtime-2.1"},
-            id="realtime_api_no_backend",
+            {CONF_CHAT_MODEL: "gpt-live-2"},
+            {CONF_CHAT_MODEL: "gpt-live-2", CONF_BACKEND_MODEL: "gpt-6-luna"},
+            id="typed_live_api_default_backend",
         ),
     ],
 )
@@ -1939,10 +1943,7 @@ async def test_live_reconfigure_model(
     user_input: dict[str, str],
     expected: dict[str, str],
 ) -> None:
-    """Test a live conversation subentry without a model gets a model.
-
-    Only a model of the Live API has a backend model.
-    """
+    """Test a live conversation subentry without a model gets its models."""
     subentry = config_entries.ConfigSubentry(
         data=MappingProxyType({CONF_VOICE: "cedar"}),
         subentry_type="live",
@@ -1957,12 +1958,11 @@ async def test_live_reconfigure_model(
     )
     assert subentry_flow.get("type") is FlowResultType.FORM
     schema = subentry_flow["data_schema"].schema
-    # The model of a subentry without the option is the one of the Realtime API
     assert {
         key.schema: key.default()
         for key in schema
         if key.schema in (CONF_CHAT_MODEL, CONF_BACKEND_MODEL)
-    } == {CONF_CHAT_MODEL: "gpt-realtime-2.1", CONF_BACKEND_MODEL: "gpt-6-luna"}
+    } == {CONF_CHAT_MODEL: "gpt-live-1.2", CONF_BACKEND_MODEL: "gpt-6-luna"}
 
     result = await hass.config_entries.subentries.async_configure(
         subentry_flow["flow_id"], {CONF_VOICE: "marin", **user_input}
@@ -1972,6 +1972,102 @@ async def test_live_reconfigure_model(
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "reconfigure_successful"
     assert subentry.data == {CONF_VOICE: "marin", **expected}
+
+
+@pytest.mark.parametrize(
+    ("stored", "shown", "expected"),
+    [
+        pytest.param(
+            {CONF_CHAT_MODEL: "gpt-live-1.1", CONF_BACKEND_MODEL: "gpt-6-sol"},
+            {CONF_CHAT_MODEL: "gpt-live-1.1", CONF_BACKEND_MODEL: "gpt-6-sol"},
+            {CONF_CHAT_MODEL: "gpt-live-1.1", CONF_BACKEND_MODEL: "gpt-6-sol"},
+            id="live_api",
+        ),
+        # The entity uses the recommended model in place of this one
+        pytest.param(
+            {CONF_CHAT_MODEL: "gpt-realtime-2.1"},
+            {CONF_CHAT_MODEL: "gpt-live-1.2"},
+            {CONF_CHAT_MODEL: "gpt-live-1.2", CONF_BACKEND_MODEL: "gpt-6-luna"},
+            id="other_api",
+        ),
+    ],
+)
+async def test_live_reconfigure_stored_model_not_in_list(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_init_component,
+    stored: dict[str, str],
+    shown: dict[str, str],
+    expected: dict[str, str],
+) -> None:
+    """Test the form shows and takes the model that the entity uses."""
+    subentry = config_entries.ConfigSubentry(
+        data=MappingProxyType({**stored, CONF_VOICE: "cedar"}),
+        subentry_type="live",
+        title="Front door",
+        unique_id=None,
+    )
+    hass.config_entries.async_add_subentry(mock_config_entry, subentry)
+    await hass.async_block_till_done()
+
+    subentry_flow = await mock_config_entry.start_subentry_reconfigure_flow(
+        hass, subentry.subentry_id
+    )
+    assert subentry_flow.get("type") is FlowResultType.FORM
+    assert {
+        key.schema: key.description["suggested_value"]
+        for key in subentry_flow["data_schema"].schema
+        if key.description
+    } == {**shown, CONF_LLM_HASS_API: [], CONF_VOICE: "cedar"}
+
+    result = await hass.config_entries.subentries.async_configure(
+        subentry_flow["flow_id"], {**shown, CONF_VOICE: "marin"}
+    )
+    await hass.async_block_till_done()
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reconfigure_successful"
+    assert subentry.data == {**expected, CONF_VOICE: "marin"}
+
+
+async def test_live_model_of_other_api(
+    hass: HomeAssistant, mock_config_entry: MockConfigEntry, mock_init_component
+) -> None:
+    """Test the form refuses a typed model that is not of the Live API."""
+    result = await hass.config_entries.subentries.async_init(
+        (mock_config_entry.entry_id, "live"),
+        context={"source": config_entries.SOURCE_USER},
+    )
+    user_input = {
+        "name": "Front door",
+        CONF_CHAT_MODEL: "gpt-realtime-2.1",
+        CONF_BACKEND_MODEL: "gpt-6-sol",
+        CONF_VOICE: "cedar",
+    }
+
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], user_input
+    )
+
+    assert result.get("type") is FlowResultType.FORM
+    assert result.get("errors") == {CONF_CHAT_MODEL: "model_not_supported"}
+    # The form keeps what the user typed
+    assert {
+        key.schema: key.description["suggested_value"]
+        for key in result["data_schema"].schema
+        if key.description
+    } == {**user_input, CONF_LLM_HASS_API: []}
+
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], {**user_input, CONF_CHAT_MODEL: "gpt-live-2"}
+    )
+
+    assert result.get("type") is FlowResultType.CREATE_ENTRY
+    assert result.get("data") == {
+        CONF_CHAT_MODEL: "gpt-live-2",
+        CONF_BACKEND_MODEL: "gpt-6-sol",
+        CONF_VOICE: "cedar",
+    }
 
 
 async def test_reauth(hass: HomeAssistant) -> None:
