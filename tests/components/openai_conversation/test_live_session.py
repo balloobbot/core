@@ -1093,6 +1093,146 @@ async def test_answer_before_text_of_user(
 
 
 @pytest.mark.usefixtures("mock_init_live_component", "mock_connect")
+async def test_mark_without_words_after_interruption(
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    chat_log: conversation.ChatLog,
+    mock_connection: MockLiveConnection,
+    live_session: conversation.LiveSession,
+    audio_input: MockAudioInput,
+) -> None:
+    """Test a mark without a word does not become an entry of the chat log.
+
+    The events have the order and the times of a real session. The dash of
+    the story arrives after the first text of the user ended the story.
+    """
+    task = hass.async_create_task(conversation.async_converse_live(hass, live_session))
+    await _async_receive_at_times(
+        hass,
+        freezer,
+        mock_connection,
+        [
+            (40.963, _transcript("In a")),
+            (41.119, _transcript(" valley")),
+            (41.285, _transcript(" where the")),
+            (41.443, _transcript(" clouds")),
+            (42.013, _transcript(" snag")),
+            (42.452, _transcript("ged")),
+            (42.654, _transcript(" on")),
+            (42.873, _transcript(" pine")),
+            (43.030, _transcript(" trees")),
+            (43.267, _transcript(",")),
+            (43.423, _transcript(" there")),
+            (44.083, _transcript(" lived")),
+            (44.209, _transcript(" a dragon")),
+            (44.640, _transcript(" named")),
+            (45.022, _transcript(" Brim")),
+            (45.617, _user_transcript("Stop")),
+            (45.643, _transcript("—")),
+            (46.422, _user_transcript(",")),
+            (47.005, _user_transcript(" stop")),
+            (47.248, _user_transcript("—wait")),
+            (47.608, _user_transcript(" a")),
+            (47.749, _user_transcript(" moment")),
+            (48.245, _user_transcript(" .")),
+            (48.417, _user_transcript(" What is")),
+            (48.736, _user_transcript(" two")),
+            (48.868, _transcript("Four.")),
+            (49.015, _user_transcript(" plus two")),
+            (49.173, _user_transcript("?")),
+        ],
+    )
+    audio_input.end()
+    await task
+
+    assert _chat_log_content(chat_log) == [
+        (
+            "assistant",
+            "In a valley where the clouds snagged on pine trees, "
+            "there lived a dragon named Brim",
+        ),
+        ("user", "Stop, stop—wait a moment . What is two plus two?"),
+        ("assistant", "Four."),
+    ]
+
+
+@pytest.mark.usefixtures("mock_init_live_component", "mock_connect")
+async def test_new_utterance_without_space(
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    chat_log: conversation.ChatLog,
+    mock_connection: MockLiveConnection,
+    live_session: conversation.LiveSession,
+    audio_input: MockAudioInput,
+) -> None:
+    """Test a space is between two utterances of the model in one entry.
+
+    The events have the order and the times of a real session. The API sends
+    the start of an utterance and the rest of a word without a space.
+    """
+    task = hass.async_create_task(conversation.async_converse_live(hass, live_session))
+    await _async_receive_at_times(
+        hass,
+        freezer,
+        mock_connection,
+        [
+            (1.756, _transcript("Hello,")),
+            (1.925, _transcript(" this")),
+            (2.121, _transcript(" is")),
+            (2.279, _transcript(" Home")),
+            (2.683, _transcript(" Assistant")),
+            (3.089, _transcript(".")),
+            (3.545, _transcript(" Do")),
+            (3.748, _transcript(" you want")),
+            (3.937, _transcript(" to")),
+            (4.118, _transcript(" hear a")),
+            (4.315, _transcript(" fun")),
+            (4.503, _transcript(" fact")),
+            (4.713, _transcript(" about")),
+            (4.958, _user_transcript("Yes")),
+            (5.104, _transcript(" the ocean")),
+            (5.476, _transcript("?")),
+            (6.129, _transcript("The")),
+            (6.365, _transcript(" ocean")),
+            (6.721, _transcript(" has")),
+            (6.884, _transcript(" underwater")),
+            (7.694, _transcript(" lakes")),
+            (8.117, _transcript(" and")),
+            (8.289, _transcript(" rivers")),
+            (8.709, _transcript("—")),
+            (9.124, _transcript("extra-s")),
+            (9.294, _transcript("alty")),
+            (9.719, _transcript(" water")),
+            (10.344, _transcript(" can")),
+            (10.491, _transcript(" pool")),
+            (10.888, _transcript(" on the")),
+            (11.334, _transcript(" seaf")),
+            (11.523, _transcript("loor")),
+            (11.712, _transcript(" and")),
+            (12.164, _transcript(" form")),
+            (12.306, _transcript(" its own")),
+            (12.723, _transcript(" shoreline")),
+            (12.894, _transcript(".")),
+        ],
+    )
+    audio_input.end()
+    await task
+
+    assert _chat_log_content(chat_log) == [
+        (
+            "assistant",
+            "Hello, this is Home Assistant. Do you want to hear a fun fact about",
+        ),
+        ("user", "Yes"),
+        (
+            "assistant",
+            "the ocean? The ocean has underwater lakes and rivers—extra-salty "
+            "water can pool on the seafloor and form its own shoreline.",
+        ),
+    ]
+
+
+@pytest.mark.usefixtures("mock_init_live_component", "mock_connect")
 async def test_hang_up(
     hass: HomeAssistant,
     chat_log: conversation.ChatLog,

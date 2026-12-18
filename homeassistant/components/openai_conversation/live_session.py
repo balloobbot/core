@@ -471,11 +471,20 @@ class OpenAILiveSession:
         self._transcript_timers[role] = self._hass.loop.call_later(
             TRANSCRIPT_IDLE_SECONDS, self._async_queue_transcript, role
         )
-        if role == "assistant" and self._filler is not None:
-            delta = self._async_add_to_filler(self._filler, delta)
+        filler = self._filler if role == "assistant" else None
+        said = self._transcripts.get(role, "") if filler is None else filler.transcript
+        if delta[:1].isupper() and SENTENCE_END.fullmatch(said[-1:]):
+            # The API starts a new utterance without a space
+            delta = f" {delta}"
+        if filler is not None:
+            delta = self._async_add_to_filler(filler, delta)
         if not delta:
             return
         if role not in self._transcripts:
+            if not any(char.isalnum() for char in delta):
+                # A mark without a word is the end of text that the chat log
+                # already has
+                return
             now = self._hass.loop.time()
             if role == "assistant":
                 self._transcript_started_at = now
