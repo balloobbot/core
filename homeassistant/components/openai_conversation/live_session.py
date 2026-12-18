@@ -137,7 +137,7 @@ class _Filler:
     """Its content in the chat log."""
 
 
-class OpenAILiveAPISession:
+class OpenAILiveSession:
     """A conversation without turns, on one connection to the Live API.
 
     The live model hears and speaks. A backend model calls the tools.

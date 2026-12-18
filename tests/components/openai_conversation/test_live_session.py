@@ -22,7 +22,7 @@ from homeassistant.components.openai_conversation.const import (
     CONF_CHAT_MODEL,
     RECOMMENDED_LIVE_OPTIONS,
 )
-from homeassistant.components.openai_conversation.live_api_session import (
+from homeassistant.components.openai_conversation.live_session import (
     BACKEND_INSTRUCTIONS,
     LIVE_START_MESSAGE_PROMPT,
 )
@@ -42,7 +42,7 @@ from .conftest import (
     _chat_log_content,
 )
 
-LIVE_API_SESSION = "homeassistant.components.openai_conversation.live_api_session"
+LIVE_SESSION = "homeassistant.components.openai_conversation.live_session"
 
 # 100 ms of audio of the model, as the API sends it all the time
 SPEECH = b"\x00\x10" * 2400
@@ -569,7 +569,7 @@ async def test_silence_of_the_api(
     written: list[bytes],
 ) -> None:
     """Test the audio output only gets the audio of the API that has speech."""
-    with patch(f"{LIVE_API_SESSION}.SPEECH_TAIL_SECONDS", tail_seconds):
+    with patch(f"{LIVE_SESSION}.SPEECH_TAIL_SECONDS", tail_seconds):
         task = hass.async_create_task(
             conversation.async_converse_live(hass, live_session)
         )
@@ -811,7 +811,7 @@ async def test_speech_long_after_tool_call(
     audio_input: MockAudioInput,
 ) -> None:
     """Test what the model says after it was quiet is after the tool result."""
-    with patch(f"{LIVE_API_SESSION}.TRANSCRIPT_IDLE_SECONDS", 0.01):
+    with patch(f"{LIVE_SESSION}.TRANSCRIPT_IDLE_SECONDS", 0.01):
         task = hass.async_create_task(
             conversation.async_converse_live(hass, live_session)
         )
@@ -963,7 +963,7 @@ async def test_transcript_without_end(
     audio_input: MockAudioInput,
 ) -> None:
     """Test the chat log gets a transcript when it does not grow anymore."""
-    with patch(f"{LIVE_API_SESSION}.TRANSCRIPT_IDLE_SECONDS", 0.01):
+    with patch(f"{LIVE_SESSION}.TRANSCRIPT_IDLE_SECONDS", 0.01):
         task = hass.async_create_task(
             conversation.async_converse_live(hass, live_session)
         )
@@ -1101,7 +1101,7 @@ async def test_hang_up(
     audio_output: Mock,
 ) -> None:
     """Test the model says its last words after the backend model hung up."""
-    with patch(f"{LIVE_API_SESSION}.HANG_UP_QUIET_SECONDS", 0.3):
+    with patch(f"{LIVE_SESSION}.HANG_UP_QUIET_SECONDS", 0.3):
         task = hass.async_create_task(
             conversation.async_converse_live(hass, live_session)
         )
@@ -1165,8 +1165,8 @@ async def test_hang_up_time_limit(
 ) -> None:
     """Test a session ends after a hang up when the model does not get quiet."""
     with (
-        patch(f"{LIVE_API_SESSION}.HANG_UP_QUIET_SECONDS", 60),
-        patch(f"{LIVE_API_SESSION}.HANG_UP_TIMEOUT", 0.05),
+        patch(f"{LIVE_SESSION}.HANG_UP_QUIET_SECONDS", 60),
+        patch(f"{LIVE_SESSION}.HANG_UP_TIMEOUT", 0.05),
     ):
         task = hass.async_create_task(
             conversation.async_converse_live(hass, live_session)
@@ -1197,7 +1197,7 @@ async def test_hang_up_before_input_ends(
         audio_output.hung_up = True
 
     audio_output.async_hang_up.side_effect = hang_up
-    with patch(f"{LIVE_API_SESSION}.HANG_UP_QUIET_SECONDS", 0.01):
+    with patch(f"{LIVE_SESSION}.HANG_UP_QUIET_SECONDS", 0.01):
         task = hass.async_create_task(
             conversation.async_converse_live(hass, live_session)
         )
@@ -1418,7 +1418,7 @@ async def test_session_does_not_start(
 ) -> None:
     """Test the API does not answer the start of the session."""
     with (
-        patch(f"{LIVE_API_SESSION}.CONNECT_TIMEOUT", 0),
+        patch(f"{LIVE_SESSION}.CONNECT_TIMEOUT", 0),
         pytest.raises(HomeAssistantError, match="^Error talking to OpenAI$"),
     ):
         await conversation.async_converse_live(hass, live_session)
@@ -1475,7 +1475,7 @@ async def test_session_close_fails(
     mock_connection.session.close.side_effect = close_error
     audio_input.end()
 
-    with patch(f"{LIVE_API_SESSION}.SESSION_CLOSE_TIMEOUT", 0.01):
+    with patch(f"{LIVE_SESSION}.SESSION_CLOSE_TIMEOUT", 0.01):
         await conversation.async_converse_live(hass, live_session)
         await _async_wait_for(lambda: mock_connection.closed)
 

@@ -31,7 +31,7 @@ from .const import (
     RECOMMENDED_LIVE_VOICE,
 )
 from .entity import OpenAIBaseLLMEntity
-from .live_api_session import OpenAILiveAPISession, async_close_session
+from .live_session import OpenAILiveSession, async_close_session
 
 PARALLEL_UPDATES = 0
 
@@ -166,7 +166,7 @@ class OpenAILiveConversationEntity(
         if not model.startswith(LIVE_API_MODEL_PREFIX):
             # The Live API only holds a session with one of its own models
             model = RECOMMENDED_LIVE_MODEL
-        live_session = OpenAILiveAPISession(
+        live_session = OpenAILiveSession(
             self.hass,
             chat_log,
             self.entity_id,
