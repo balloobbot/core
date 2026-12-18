@@ -8,11 +8,13 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, Mock, call, patch
 
 import audioop  # pylint: disable=deprecated-module
+from freezegun.api import FrozenDateTimeFactory
 import httpx
 from openai import APIConnectionError
 from openai._models import construct_type_unchecked
 from openai.types.live import ServerEvent
 import pytest
+from pytest_homeassistant.common import async_fire_time_changed
 from websockets.exceptions import ConnectionClosedError, ConnectionClosedOK
 
 from homeassistant.components import conversation
@@ -183,6 +185,29 @@ def _transcript(delta: str) -> dict[str, Any]:
         "end_ms": 200,
         "delta": delta,
     }
+
+
+async def _async_receive_at_times(
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    mock_connection: MockLiveConnection,
+    events: list[tuple[float, dict[str, Any]]],
+) -> None:
+    """Give events to the session, each at its time in seconds.
+
+    The time passes in steps, so the timers of the session fire in their order.
+    """
+    now = events[0][0]
+    # Two seconds after the last event, both sides were quiet for long enough
+    for at, event in (*events, (events[-1][0] + 2, None)):
+        while now < at:
+            step = min(at - now, 0.1)
+            freezer.tick(step)
+            async_fire_time_changed(hass)
+            now += step
+        if event is not None:
+            mock_connection.receive(event)
+            await mock_connection.async_wait_received()
 
 
 def _backend(event: dict[str, Any]) -> dict[str, Any]:
@@ -869,6 +894,112 @@ async def test_transcript_without_end(
 
 
 @pytest.mark.usefixtures("mock_init_live_component", "mock_connect")
+async def test_short_answer_after_interruption(
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    chat_log: conversation.ChatLog,
+    mock_connection: MockLiveConnection,
+    live_session: conversation.LiveSession,
+    audio_input: MockAudioInput,
+) -> None:
+    """Test the chat log has the question of the user before a short answer.
+
+    The events have the order and the times of a real session. The text of the
+    user arrives late, so the answer ends before the question does.
+    """
+    task = hass.async_create_task(conversation.async_converse_live(hass, live_session))
+    await _async_receive_at_times(
+        hass,
+        freezer,
+        mock_connection,
+        [
+            (43.859, _user_transcript("Please")),
+            (43.997, _user_transcript(" tell me")),
+            (44.650, _user_transcript(" a long")),
+            (44.806, _user_transcript(" story")),
+            (45.506, _user_transcript(" about a")),
+            (45.675, _user_transcript(" dragon")),
+            (45.809, _user_transcript(" who learns")),
+            (46.475, _user_transcript(" to bake")),
+            (46.476, _transcript("In a")),
+            (46.630, _user_transcript(" bread")),
+            (46.630, _transcript(" cave")),
+            (46.790, _transcript(" above")),
+            (46.979, _transcript(" a")),
+            (47.180, _transcript(" village")),
+            (47.336, _transcript(" lived")),
+            (47.693, _transcript(" a dragon")),
+            (48.073, _transcript(" named")),
+            (48.486, _transcript(" Bramble")),
+            (48.670, _transcript(".")),
+            (49.269, _transcript(" Bramble")),
+            (49.655, _transcript(" had a")),
+            (50.098, _transcript(" problem")),
+            (50.461, _transcript(":")),
+            # The user started to interrupt at 49.684
+            (51.066, _user_transcript("Stop")),
+            (51.864, _user_transcript(", stop")),
+            (52.452, _user_transcript("—wait")),
+            (52.615, _user_transcript(" a")),
+            (53.018, _user_transcript(" moment")),
+            (53.692, _user_transcript(". What")),
+            (53.862, _user_transcript(" is")),
+            (54.149, _user_transcript(" two")),
+            (54.299, _transcript("Four")),
+            (54.456, _user_transcript(" plus two")),
+            (54.457, _transcript(".")),
+            (54.608, _user_transcript(" ?")),
+        ],
+    )
+    audio_input.end()
+    await task
+
+    assert _chat_log_content(chat_log) == [
+        ("user", "Please tell me a long story about a dragon who learns to bake bread"),
+        (
+            "assistant",
+            "In a cave above a village lived a dragon named Bramble. "
+            "Bramble had a problem:",
+        ),
+        ("user", "Stop, stop—wait a moment. What is two plus two ?"),
+        ("assistant", "Four."),
+    ]
+
+
+@pytest.mark.usefixtures("mock_init_live_component", "mock_connect")
+async def test_answer_before_text_of_user(
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    chat_log: conversation.ChatLog,
+    mock_connection: MockLiveConnection,
+    live_session: conversation.LiveSession,
+    audio_input: MockAudioInput,
+) -> None:
+    """Test a short word of the user comes before the answer to it.
+
+    The text of the word can arrive after the first text of the answer.
+    """
+    task = hass.async_create_task(conversation.async_converse_live(hass, live_session))
+    await _async_receive_at_times(
+        hass,
+        freezer,
+        mock_connection,
+        [
+            (0, _transcript(" Sure")),
+            (0.5, _user_transcript(" Yes.")),
+            (0.5, _transcript(", turning it on.")),
+        ],
+    )
+    audio_input.end()
+    await task
+
+    assert _chat_log_content(chat_log) == [
+        ("user", "Yes."),
+        ("assistant", "Sure, turning it on."),
+    ]
+
+
+@pytest.mark.usefixtures("mock_init_live_component", "mock_connect")
 async def test_hang_up(
     hass: HomeAssistant,
     chat_log: conversation.ChatLog,
@@ -978,6 +1109,7 @@ async def test_input_ends_without_speech(
 @pytest.mark.usefixtures("mock_init_live_component", "mock_connect")
 async def test_input_ends_during_speech(
     hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
     chat_log: conversation.ChatLog,
     mock_connection: MockLiveConnection,
     live_session: conversation.LiveSession,
@@ -986,12 +1118,10 @@ async def test_input_ends_during_speech(
 ) -> None:
     """Test the user ends the session while the model speaks."""
     task = hass.async_create_task(conversation.async_converse_live(hass, live_session))
-    mock_connection.receive(
-        _transcript(" Once upon"),
-        _audio(SPEECH),
-        _user_transcript(" Stop."),
-        _transcript(" a time"),
-    )
+    mock_connection.receive(_transcript(" Once upon"), _audio(SPEECH))
+    await mock_connection.async_wait_received()
+    freezer.tick(2)
+    mock_connection.receive(_user_transcript(" Stop."), _transcript(" a time"))
     await mock_connection.async_wait_received()
     audio_input.end()
     # The session does not wait for the model
@@ -999,10 +1129,11 @@ async def test_input_ends_during_speech(
 
     audio_output.async_write.assert_called_once_with(SPEECH)
     audio_output.async_hang_up.assert_not_called()
-    # The chat log has what each side said, in the order that they started
+    # What the model said after the user interrupted comes after the user
     assert _chat_log_content(chat_log) == [
-        ("assistant", "Once upon a time"),
+        ("assistant", "Once upon"),
         ("user", "Stop."),
+        ("assistant", "a time"),
     ]
 
 

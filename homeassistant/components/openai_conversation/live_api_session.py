@@ -104,6 +104,10 @@ SPEECH_TAIL_SECONDS = 0.3
 # The API has no event for the end of a turn. A transcript goes to the chat
 # log when it did not grow for this number of seconds, or before tool calls.
 TRANSCRIPT_IDLE_SECONDS = 1.5
+# The first text of the user arrives this number of seconds after the user
+# starts to speak: 1.0 to 1.7, and 1.3 in the middle. The text of the model
+# arrives 0.3 seconds before its audio.
+USER_TRANSCRIPT_DELAY = 1.3
 # The marks that end a sentence in a transcript
 SENTENCE_END = re.compile(r"[.!?…。！？।]+")
 
@@ -165,9 +169,13 @@ class OpenAILiveAPISession:
         self._hung_up_at = 0.0
         # The last audio without speech. It can have the start of a word.
         self._quiet_chunk: bytes | None = None
-        # What each side says now, in the order that they started
+        # What each side says now. When both speak, the chat log gets the user first.
         self._transcripts: dict[_Role, str] = {}
         self._transcript_timers: dict[_Role, asyncio.TimerHandle] = {}
+        # Time of the first text of what the model says now
+        self._transcript_started_at = 0.0
+        # Transcripts of the model that ended while the user speaks
+        self._after_user: list[str] = []
         # Tool calls of the response of the backend model that runs now
         self._tool_calls: list[llm.ToolInput] = []
         # What the model said before the last tool calls, while it can grow
@@ -435,12 +443,9 @@ class OpenAILiveAPISession:
                 )
             if tool_calls := self._tool_calls:
                 self._tool_calls = []
-                # The user heard and said this before the tool calls
-                for role in list(self._transcripts):
-                    if role == "user":
-                        self._async_queue_transcript(role)
-                    else:
-                        self._async_queue_filler()
+                # The user said and heard this before the tool calls
+                self._async_queue_transcript("user")
+                self._async_queue_filler()
                 self._async_queue_content(
                     conversation.AssistantContent(
                         agent_id=self._agent_id, tool_calls=tool_calls
@@ -467,8 +472,20 @@ class OpenAILiveAPISession:
         )
         if role == "assistant" and self._filler is not None:
             delta = self._async_add_to_filler(self._filler, delta)
-        if delta:
-            self._transcripts[role] = self._transcripts.get(role, "") + delta
+        if not delta:
+            return
+        if role not in self._transcripts:
+            now = self._hass.loop.time()
+            if role == "assistant":
+                self._transcript_started_at = now
+            elif (
+                "assistant" in self._transcripts
+                and self._transcript_started_at < now - USER_TRANSCRIPT_DELAY
+            ):
+                # The model spoke before the user did. What it says from now
+                # on comes after what the user says.
+                self._async_queue_transcript("assistant")
+        self._transcripts[role] = self._transcripts.get(role, "") + delta
 
     @callback
     def _async_queue_filler(self) -> None:
@@ -507,21 +524,28 @@ class OpenAILiveAPISession:
 
     @callback
     def _async_queue_transcript(self, role: _Role) -> None:
-        """Queue what the user or the model said for the chat log."""
+        """Queue what the user or the model said for the chat log.
+
+        What the model said waits until the user is quiet.
+        """
         if timer := self._transcript_timers.pop(role, None):
             timer.cancel()
-        if role == "assistant":
+        transcript = self._transcripts.pop(role, "").strip()
+        if role == "user":
+            if transcript:
+                self._async_queue_content(conversation.UserContent(content=transcript))
+            said, self._after_user = self._after_user, []
+        else:
             # The model was quiet, so its filler ended
             self._filler = None
-        if not (transcript := self._transcripts.pop(role, "").strip()):
-            return
-        if role == "user":
-            self._async_queue_content(conversation.UserContent(content=transcript))
-        else:
+            said = [transcript] if transcript else []
+            if "user" in self._transcripts:
+                # The chat log gets what the user says now first
+                self._after_user += said
+                return
+        for text in said:
             self._async_queue_content(
-                conversation.AssistantContent(
-                    agent_id=self._agent_id, content=transcript
-                )
+                conversation.AssistantContent(agent_id=self._agent_id, content=text)
             )
 
     @callback
@@ -635,8 +659,8 @@ class OpenAILiveAPISession:
 
         The session can end with a cancel, so this does not wait.
         """
-        for role in list(self._transcripts):
-            self._async_queue_transcript(role)
+        self._async_queue_transcript("user")
+        self._async_queue_transcript("assistant")
         while not self._content.empty():
             content = self._content.get_nowait()
             if isinstance(content, _Filler):
