@@ -1916,13 +1916,13 @@ async def test_live_reconfigure(
     ("user_input", "expected"),
     [
         pytest.param(
-            {CONF_CHAT_MODEL: "gpt-live-1.1"},
-            {CONF_CHAT_MODEL: "gpt-live-1.1", CONF_BACKEND_MODEL: "gpt-6-luna"},
+            {CONF_CHAT_MODEL: "gpt-live-1.2"},
+            {CONF_CHAT_MODEL: "gpt-live-1.2", CONF_BACKEND_MODEL: "gpt-6-luna"},
             id="live_api_default_backend",
         ),
         pytest.param(
-            {CONF_CHAT_MODEL: "gpt-live-1.1", CONF_BACKEND_MODEL: "gpt-6-sol"},
-            {CONF_CHAT_MODEL: "gpt-live-1.1", CONF_BACKEND_MODEL: "gpt-6-sol"},
+            {CONF_CHAT_MODEL: "gpt-live-1.2", CONF_BACKEND_MODEL: "gpt-6-sol"},
+            {CONF_CHAT_MODEL: "gpt-live-1.2", CONF_BACKEND_MODEL: "gpt-6-sol"},
             id="live_api_backend",
         ),
         pytest.param(

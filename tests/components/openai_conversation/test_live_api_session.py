@@ -40,7 +40,7 @@ from .conftest import (
 )
 
 LIVE_API_SESSION = "homeassistant.components.openai_conversation.live_api_session"
-LIVE_MODEL = "gpt-live-1.1"
+LIVE_MODEL = "gpt-live-1.2"
 
 # 100 ms of audio of the model, as the API sends it all the time
 SPEECH = b"\x00\x10" * 2400
