@@ -3,6 +3,7 @@
 import asyncio
 import base64
 from collections.abc import AsyncGenerator, AsyncIterator, Generator
+import logging
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, Mock, call, patch
 
@@ -64,10 +65,15 @@ class MockLiveConnection:
         self.closed = False
         self.session = Mock(
             start=AsyncMock(),
+            close=AsyncMock(side_effect=self._close_session),
             input_audio=Mock(append=AsyncMock()),
             thinking=Mock(append=AsyncMock()),
         )
         self.response = Mock(create=AsyncMock(), item=Mock(create=AsyncMock()))
+
+    def _close_session(self) -> None:
+        """Close the session, as the API does when the entity asks for it."""
+        self.receive(_audio(SILENCE), _session_closed("close_requested", 62))
 
     async def close(self) -> None:
         """Close the connection from the side of the entity."""
@@ -273,6 +279,17 @@ def _error(message: str, client_event_id: str | None = None) -> dict[str, Any]:
             "message": message,
             "client_event_id": client_event_id,
         },
+    }
+
+
+def _session_closed(reason: str, seconds: int) -> dict[str, Any]:
+    """Return the end of the session of the API, with its usage."""
+    return {
+        "type": "session.closed",
+        "event_id": "event",
+        "reason": reason,
+        "session": STARTED["session"],
+        "usage": {"seconds": seconds},
     }
 
 
@@ -890,6 +907,8 @@ async def test_hang_up(
         # The session ends when the model is quiet
         await task
 
+    await _async_wait_for(lambda: mock_connection.closed)
+    mock_connection.session.close.assert_awaited_once_with()
     audio_output.async_hang_up.assert_called_once_with()
     assert audio_output.async_write.call_args_list == [
         call(SPEECH),
@@ -1081,16 +1100,7 @@ async def test_connect_error(
         ),
         pytest.param(
             True,
-            [
-                {
-                    "type": "session.closed",
-                    "event_id": "event",
-                    "reason": "expired",
-                    "session": STARTED["session"],
-                    "usage": {"seconds": 7200},
-                },
-                None,
-            ],
+            [_session_closed("expired", 7200), None],
             "Error talking to OpenAI",
             id="session_closed",
         ),
@@ -1116,6 +1126,7 @@ async def test_api_error(
 
     # The entity does not wait until the connection is closed
     await _async_wait_for(lambda: mock_connection.closed)
+    mock_connection.session.close.assert_awaited_once_with()
     # The session did not wait for the audio of the user to end
     audio_input.end()
 
@@ -1137,6 +1148,61 @@ async def test_session_does_not_start(
 
     audio_output.async_start.assert_not_called()
     await _async_wait_for(lambda: mock_connection.closed)
+
+
+@pytest.mark.usefixtures("mock_init_live_component", "mock_connect")
+async def test_session_close(
+    hass: HomeAssistant,
+    mock_connection: MockLiveConnection,
+    live_session: conversation.LiveSession,
+    audio_input: MockAudioInput,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Test the entity closes the session of the API and does not wait for it."""
+    caplog.set_level(
+        logging.DEBUG, logger="homeassistant.components.openai_conversation"
+    )
+    mock_connection.session.close.side_effect = None
+    audio_input.end()
+
+    await conversation.async_converse_live(hass, live_session)
+
+    await _async_wait_for(lambda: mock_connection.session.close.await_count == 1)
+    mock_connection.session.close.assert_awaited_once_with()
+    # The connection stays open for the answer of the API
+    assert not mock_connection.closed
+    mock_connection.receive(_audio(SILENCE), _session_closed("close_requested", 62))
+    await _async_wait_for(lambda: mock_connection.closed)
+    assert (
+        "The Live API closed the session (close_requested) after 62 seconds"
+        in caplog.text
+    )
+
+
+@pytest.mark.usefixtures("mock_init_live_component", "mock_connect")
+@pytest.mark.parametrize(
+    "close_error",
+    [
+        pytest.param(None, id="no_answer"),
+        pytest.param(ConnectionClosedError(None, None), id="connection_lost"),
+    ],
+)
+async def test_session_close_fails(
+    hass: HomeAssistant,
+    mock_connection: MockLiveConnection,
+    live_session: conversation.LiveSession,
+    audio_input: MockAudioInput,
+    close_error: Exception | None,
+) -> None:
+    """Test the entity closes the connection when the API does not close the session."""
+    mock_connection.session.close.side_effect = close_error
+    audio_input.end()
+
+    with patch(f"{LIVE_API_SESSION}.SESSION_CLOSE_TIMEOUT", 0.01):
+        await conversation.async_converse_live(hass, live_session)
+        await _async_wait_for(lambda: mock_connection.closed)
+
+    mock_connection.session.close.assert_awaited_once_with()
 
 
 @pytest.mark.usefixtures("mock_init_live_component", "mock_connect")
@@ -1193,6 +1259,7 @@ async def test_cancel_during_tool_call(
 
     # The entity does not wait until the connection is closed
     await _async_wait_for(lambda: mock_connection.closed)
+    mock_connection.session.close.assert_awaited_once_with()
     # Each tool call has a result, and the chat log has all that was said
     assert _chat_log_content(chat_log) == [
         ("user", "What is the weather in Paris?"),

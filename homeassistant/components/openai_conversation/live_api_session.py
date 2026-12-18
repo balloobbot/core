@@ -115,6 +115,8 @@ HANG_UP_TIMEOUT = 15
 
 # The API reports an error in a command with the ID of that command
 SESSION_START_EVENT_ID = "session_start"
+# Seconds that the API gets to confirm that the session closed. It takes 0.7.
+SESSION_CLOSE_TIMEOUT = 5
 
 type _Role = Literal["user", "assistant"]
 
@@ -647,6 +649,23 @@ class OpenAILiveAPISession:
                 self._chat_log.async_add_user_content(content)
             elif not content.tool_calls:
                 self._chat_log.async_add_assistant_content_without_tools(content)
+
+
+async def async_close_session(connection: AsyncLiveConnection) -> None:
+    """Close the session of the API and wait for its answer, with the usage."""
+    await connection.session.close()
+    try:
+        async with asyncio.timeout(SESSION_CLOSE_TIMEOUT):
+            while not isinstance(event := await connection.recv(), SessionClosedEvent):
+                pass
+    except TimeoutError:
+        LOGGER.debug("The Live API did not confirm that the session closed")
+        return
+    LOGGER.debug(
+        "The Live API closed the session (%s) after %.0f seconds",
+        event.reason,
+        event.usage.seconds,
+    )
 
 
 def _format_backend_tool(
