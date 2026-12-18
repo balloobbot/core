@@ -31,7 +31,7 @@ from homeassistant.components.elevenlabs.conversation import (
 from homeassistant.config_entries import ConfigSubentryData
 from homeassistant.const import CONF_LLM_HASS_API, CONF_PROMPT
 from homeassistant.core import Context, HomeAssistant
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import chat_session, entity_registry as er, llm
 from homeassistant.helpers.json import json_dumps_sorted
 from homeassistant.setup import async_setup_component
@@ -420,10 +420,11 @@ async def test_entity_control(hass: HomeAssistant, entity_id: str) -> None:
 
 async def test_text_input(hass: HomeAssistant, entity_id: str) -> None:
     """Test Home Assistant refuses text for the entity."""
-    with pytest.raises(ValueError, match="does not take text"):
+    with pytest.raises(ServiceValidationError) as exc_info:
         await conversation.async_converse(
             hass, "Hello", None, Context(), agent_id=entity_id
         )
+    assert exc_info.value.translation_key == "text_not_supported"
 
 
 async def test_live_session(
