@@ -4,9 +4,9 @@ import asyncio
 import base64
 from collections.abc import AsyncGenerator, Callable
 from contextlib import suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import json
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
 import audioop  # pylint: disable=deprecated-module
 from openai import Omit, omit
@@ -87,6 +87,8 @@ class _AssistantSpeech:
     """Speech of the model."""
 
     transcript: str
+    content: conversation.AssistantContent | None = None
+    """Its content in the chat log."""
 
 
 @dataclass(slots=True)
@@ -134,7 +136,10 @@ class OpenAILiveSession:
         self._interrupted_response_id: str | None = None
         # Speech since the last time the user interrupted
         self._written_speech: list[_WrittenSpeech] = []
-        # The part that the user heard of speech that the user interrupted
+        # The transcripts of that speech that the server finished
+        self._finished_speech: dict[tuple[str, int], _AssistantSpeech] = {}
+        # The part that the user heard of speech that the server did not
+        # finish when the user interrupted
         self._heard: dict[tuple[str, int], float] = {}
         self._user_speech: dict[str, _UserSpeech] = {}
         self._assistant_transcripts: dict[tuple[str, int], str] = {}
@@ -329,7 +334,9 @@ class OpenAILiveSession:
             # Also sent for a response that the user interrupted
             key = (event.item_id, event.content_index)
             transcript = self._assistant_transcripts.pop(key, "")
-            self._async_queue_assistant_speech(key, event.transcript or transcript)
+            self._async_queue_assistant_speech(
+                key, event.transcript or transcript, event.response_id
+            )
         elif isinstance(event, InputAudioBufferSpeechStartedEvent):
             await self._async_interrupt(connection)
         elif isinstance(event, InputAudioBufferCommittedEvent):
@@ -380,16 +387,25 @@ class OpenAILiveSession:
         """
         self._interrupted_response_id = self._response_id
         written, self._written_speech = self._written_speech, []
+        finished, self._finished_speech = self._finished_speech, {}
         if not written:
             return
         dropped = self._session.audio_output.async_clear()
         # The audio output dropped the end of the speech
         for speech in reversed(written):
-            if dropped <= 0:
-                break
             heard = max(0, speech.size - dropped)
-            dropped -= speech.size
-            self._heard[(speech.item_id, speech.content_index)] = heard / speech.size
+            dropped = max(0, dropped - speech.size)
+            key = (speech.item_id, speech.content_index)
+            if (finished_speech := finished.get(key)) is None:
+                # Its transcript comes later
+                self._heard[key] = heard / speech.size
+            else:
+                finished_speech.transcript = _heard_transcript(
+                    finished_speech.transcript, heard / speech.size
+                )
+                self._async_update_chat_log(finished_speech)
+            if heard == speech.size:
+                continue
             await connection.conversation.item.truncate(
                 item_id=speech.item_id,
                 content_index=speech.content_index,
@@ -424,7 +440,7 @@ class OpenAILiveSession:
 
         # The transcripts of a response end before the response ends
         for key, transcript in self._assistant_transcripts.items():
-            self._async_queue_assistant_speech(key, transcript)
+            self._async_queue_assistant_speech(key, transcript, response.id)
         self._assistant_transcripts.clear()
         self._heard.clear()
 
@@ -445,16 +461,40 @@ class OpenAILiveSession:
 
     @callback
     def _async_queue_assistant_speech(
-        self, key: tuple[str, int], transcript: str
+        self, key: tuple[str, int], transcript: str, response_id: str | None
     ) -> None:
-        """Queue what the model said for the chat log."""
-        if (heard := self._heard.pop(key, None)) is not None:
-            # The API does not give the transcript of the part that the user
-            # heard. Take the same part of the words as of the audio.
-            words = transcript.split()
-            transcript = " ".join(words[: int(len(words) * heard)])
+        """Queue what the user heard of speech of the model for the chat log."""
+        heard = self._heard.pop(key, None)
+        if (
+            heard is None
+            and response_id
+            and response_id == self._interrupted_response_id
+        ):
+            # The audio output did not get the speech that came after the
+            # interruption
+            heard = 0.0
+        if heard is not None:
+            transcript = _heard_transcript(transcript, heard)
         if transcript := transcript.strip():
-            self._async_queue_content(_AssistantSpeech(transcript))
+            self._finished_speech[key] = speech = _AssistantSpeech(transcript)
+            self._async_queue_content(speech)
+
+    @callback
+    def _async_update_chat_log(self, speech: _AssistantSpeech) -> None:
+        """Give the chat log the transcript of speech that it already has."""
+        if (content := speech.content) is None or content.content == speech.transcript:
+            return
+        log = self._chat_log.content
+        for index in reversed(range(len(log))):
+            if log[index] is not content:
+                continue
+            if speech.transcript:
+                log[index] = speech.content = replace(
+                    content, content=speech.transcript
+                )
+            else:
+                del log[index]
+            break
 
     @callback
     def _async_queue_content(
@@ -488,10 +528,17 @@ class OpenAILiveSession:
 
     async def _async_add_assistant_speech(self, speech: _AssistantSpeech) -> None:
         """Add what the model said to the chat log."""
-        async for _content in self._chat_log.async_add_delta_content_stream(
+        if not speech.transcript:
+            # The user heard nothing of it
+            return
+        async for content in self._chat_log.async_add_delta_content_stream(
             self._agent_id, _async_one_delta({"content": speech.transcript})
         ):
-            pass
+            if TYPE_CHECKING:
+                assert isinstance(content, conversation.AssistantContent)
+            speech.content = content
+        # The user can interrupt while the chat log takes the speech
+        self._async_update_chat_log(speech)
 
     async def _async_write_chat_log(self, connection: AsyncRealtimeConnection) -> None:
         """Add the content of the conversation to the chat log, in its order."""
@@ -585,18 +632,30 @@ class OpenAILiveSession:
         The session can end with a cancel, so this does not wait.
         """
         for key, transcript in self._assistant_transcripts.items():
-            self._async_queue_assistant_speech(key, transcript)
+            self._async_queue_assistant_speech(key, transcript, self._response_id)
         self._assistant_transcripts.clear()
         while not self._content.empty():
             content = self._content.get_nowait()
             if isinstance(content, _UserSpeech):
                 self._async_add_user_speech(content)
-            elif isinstance(content, _AssistantSpeech):
+            elif isinstance(content, _AssistantSpeech) and content.transcript:
                 self._chat_log.async_add_assistant_content_without_tools(
                     conversation.AssistantContent(
                         agent_id=self._agent_id, content=content.transcript
                     )
                 )
+
+
+def _heard_transcript(transcript: str, heard: float) -> str:
+    """Return the part of a transcript that the user heard.
+
+    The API does not give that part, so this takes the same part of the words
+    as of the audio.
+    """
+    if heard == 1:
+        return transcript
+    words = transcript.split()
+    return " ".join(words[: int(len(words) * heard)])
 
 
 def _format_live_tool(
