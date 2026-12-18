@@ -146,7 +146,7 @@ LIVE_VOICES = (
 )
 # A model with this prefix uses the Live API, other models the Realtime API
 LIVE_API_MODEL_PREFIX = "gpt-live-"
-LIVE_MODELS = ("gpt-realtime-2.1", "gpt-live-1.1")
+LIVE_MODELS = ("gpt-realtime-2.1", "gpt-live-1.2")
 RECOMMENDED_LIVE_MODEL = "gpt-realtime-2.1"
 RECOMMENDED_LIVE_VOICE = "marin"
 RECOMMENDED_LIVE_OPTIONS = {
