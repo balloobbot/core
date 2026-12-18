@@ -17,21 +17,22 @@ from websockets.exceptions import ConnectionClosedError, ConnectionClosedOK
 
 from homeassistant.components import conversation
 from homeassistant.components.openai_conversation.const import (
-    CONF_BACKEND_MODEL,
     CONF_CHAT_MODEL,
-    CONF_VOICE,
     RECOMMENDED_LIVE_OPTIONS,
 )
 from homeassistant.components.openai_conversation.live_api_session import (
     BACKEND_INSTRUCTIONS,
     LIVE_START_MESSAGE_PROMPT,
 )
+from homeassistant.components.tts import PcmFormat
+from homeassistant.const import CONF_LLM_HASS_API
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers import llm
+from homeassistant.helpers import entity_registry as er, llm
 
 from .conftest import (
     AGENT_ID,
+    LIVE_MODEL,
     OUTPUT_FORMAT,
     MockAudioInput,
     WeatherTool,
@@ -40,7 +41,6 @@ from .conftest import (
 )
 
 LIVE_API_SESSION = "homeassistant.components.openai_conversation.live_api_session"
-LIVE_MODEL = "gpt-live-1.2"
 
 # 100 ms of audio of the model, as the API sends it all the time
 SPEECH = b"\x00\x10" * 2400
@@ -109,16 +109,6 @@ class MockLiveConnection:
                 raise event
             yield construct_type_unchecked(value=event, type_=ServerEvent)
             self._events.task_done()
-
-
-@pytest.fixture
-def live_subentry_data() -> dict[str, Any]:
-    """Return the options of a live conversation entity on the Live API."""
-    return {
-        CONF_CHAT_MODEL: LIVE_MODEL,
-        CONF_BACKEND_MODEL: "gpt-4.1",
-        CONF_VOICE: "cedar",
-    }
 
 
 @pytest.fixture
@@ -315,9 +305,24 @@ def _text_message(role: str, text: str) -> dict[str, Any]:
 
 
 @pytest.mark.usefixtures("mock_init_live_component")
-@pytest.mark.parametrize(
-    "live_subentry_data", [RECOMMENDED_LIVE_OPTIONS | {CONF_CHAT_MODEL: LIVE_MODEL}]
-)
+async def test_entity(hass: HomeAssistant, entity_registry: er.EntityRegistry) -> None:
+    """Test a live subentry has a live conversation entity and no other entity."""
+    entries = [
+        entry
+        for entry in entity_registry.entities.values()
+        if entry.config_subentry_id == "ulid-live"
+    ]
+    assert [(entry.entity_id, entry.unique_id) for entry in entries] == [
+        (AGENT_ID, "ulid-live")
+    ]
+    agent_info = conversation.async_get_agent_info(hass, AGENT_ID)
+    assert agent_info is not None
+    assert agent_info.supports_live
+    assert not agent_info.supports_text
+
+
+@pytest.mark.usefixtures("mock_init_live_component")
+@pytest.mark.parametrize("live_subentry_data", [RECOMMENDED_LIVE_OPTIONS])
 async def test_speech_in_both_directions(
     hass: HomeAssistant,
     chat_log: conversation.ChatLog,
@@ -456,6 +461,36 @@ async def test_start_message(
     assert backend["model"] == "gpt-4.1"
     # The backend model of the options has no reasoning
     assert "reasoning" not in backend
+
+
+@pytest.mark.usefixtures("mock_init_live_component", "mock_connect")
+@pytest.mark.parametrize(
+    ("live_subentry_data", "model"),
+    [
+        pytest.param({}, LIVE_MODEL, id="no_model"),
+        pytest.param(
+            {CONF_CHAT_MODEL: "gpt-realtime-2.1"}, LIVE_MODEL, id="model_of_other_api"
+        ),
+        pytest.param(
+            {CONF_CHAT_MODEL: "gpt-live-1.1"}, "gpt-live-1.1", id="live_api_model"
+        ),
+    ],
+)
+async def test_model(
+    hass: HomeAssistant,
+    mock_connection: MockLiveConnection,
+    live_session: conversation.LiveSession,
+    audio_input: MockAudioInput,
+    model: str,
+) -> None:
+    """Test the session uses the model of the options when the Live API has it."""
+    audio_input.end()
+
+    await conversation.async_converse_live(hass, live_session)
+
+    config = _session_config(mock_connection)
+    assert config["model"] == model
+    assert config["delegation"]["responses"]["model"] == "gpt-6-luna"
 
 
 @pytest.mark.usefixtures("mock_init_live_component", "mock_connect")
@@ -1267,3 +1302,32 @@ async def test_cancel_during_tool_call(
         ("tool_result", "get_weather", {"error": "The session ended"}),
         ("assistant", "One moment."),
     ]
+
+
+@pytest.mark.usefixtures("mock_init_live_component")
+@pytest.mark.parametrize("live_subentry_data", [{CONF_LLM_HASS_API: ["gone"]}])
+async def test_unknown_llm_api(
+    hass: HomeAssistant,
+    mock_connect: MagicMock,
+    live_session: conversation.LiveSession,
+) -> None:
+    """Test an LLM API that the user selected and that no longer exists."""
+    with pytest.raises(HomeAssistantError, match="gone"):
+        await conversation.async_converse_live(hass, live_session)
+
+    mock_connect.assert_not_called()
+
+
+@pytest.mark.usefixtures("mock_init_live_component")
+async def test_unsupported_input_format(
+    hass: HomeAssistant,
+    mock_connect: MagicMock,
+    live_session: conversation.LiveSession,
+) -> None:
+    """Test audio of the user that the entity cannot convert."""
+    live_session.input_format = PcmFormat(sample_rate=16000, sample_width=1, channels=1)
+
+    with pytest.raises(HomeAssistantError, match="16-bit mono PCM"):
+        await conversation.async_converse_live(hass, live_session)
+
+    mock_connect.assert_not_called()

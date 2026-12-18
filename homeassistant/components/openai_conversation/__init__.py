@@ -4,12 +4,11 @@ from types import MappingProxyType
 
 import openai
 
-# The client imports its responses, audio, live and realtime resources lazily
-# on first use, which would happen inside the event loop. Import them with the
+# The client imports its responses, audio and live resources lazily on first
+# use, which would happen inside the event loop. Import them with the
 # integration.
 from openai.resources.audio import AsyncAudio  # noqa: F401
 from openai.resources.live import AsyncLive  # noqa: F401
-from openai.resources.realtime import AsyncRealtime  # noqa: F401
 from openai.resources.responses import AsyncResponses  # noqa: F401
 
 from homeassistant.config_entries import ConfigEntry, ConfigSubentry

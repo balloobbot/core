@@ -1839,11 +1839,11 @@ async def test_creating_live_subentry(
 
     assert result.get("type") is FlowResultType.CREATE_ENTRY
     assert result.get("title") == "Front door"
-    # The backend model is an option of the models of the Live API
     assert result.get("data") == {
         CONF_PROMPT: "You answer the front door.",
         CONF_LLM_HASS_API: [llm.LLM_API_ASSIST],
-        CONF_CHAT_MODEL: "gpt-realtime-2.1",
+        CONF_CHAT_MODEL: "gpt-live-1.2",
+        CONF_BACKEND_MODEL: "gpt-6-luna",
         CONF_VOICE: "cedar",
     }
 
@@ -1907,7 +1907,11 @@ async def test_live_reconfigure(
 
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "reconfigure_successful"
-    assert subentry.data == {CONF_CHAT_MODEL: "gpt-realtime-2.1", CONF_VOICE: "marin"}
+    assert subentry.data == {
+        CONF_CHAT_MODEL: "gpt-live-1.2",
+        CONF_BACKEND_MODEL: "gpt-6-luna",
+        CONF_VOICE: "marin",
+    }
     assert subentry.title == "Front door"
     assert hass.states.get("conversation.front_door") is not None
 
@@ -1925,11 +1929,6 @@ async def test_live_reconfigure(
             {CONF_CHAT_MODEL: "gpt-live-1.2", CONF_BACKEND_MODEL: "gpt-6-sol"},
             id="live_api_backend",
         ),
-        pytest.param(
-            {CONF_CHAT_MODEL: "gpt-realtime-2.1", CONF_BACKEND_MODEL: "gpt-6-sol"},
-            {CONF_CHAT_MODEL: "gpt-realtime-2.1"},
-            id="realtime_api_no_backend",
-        ),
     ],
 )
 async def test_live_reconfigure_model(
@@ -1939,10 +1938,7 @@ async def test_live_reconfigure_model(
     user_input: dict[str, str],
     expected: dict[str, str],
 ) -> None:
-    """Test a live conversation subentry without a model gets a model.
-
-    Only a model of the Live API has a backend model.
-    """
+    """Test a live conversation subentry without a model gets its models."""
     subentry = config_entries.ConfigSubentry(
         data=MappingProxyType({CONF_VOICE: "cedar"}),
         subentry_type="live",
@@ -1957,12 +1953,11 @@ async def test_live_reconfigure_model(
     )
     assert subentry_flow.get("type") is FlowResultType.FORM
     schema = subentry_flow["data_schema"].schema
-    # The model of a subentry without the option is the one of the Realtime API
     assert {
         key.schema: key.default()
         for key in schema
         if key.schema in (CONF_CHAT_MODEL, CONF_BACKEND_MODEL)
-    } == {CONF_CHAT_MODEL: "gpt-realtime-2.1", CONF_BACKEND_MODEL: "gpt-6-luna"}
+    } == {CONF_CHAT_MODEL: "gpt-live-1.2", CONF_BACKEND_MODEL: "gpt-6-luna"}
 
     result = await hass.config_entries.subentries.async_configure(
         subentry_flow["flow_id"], {CONF_VOICE: "marin", **user_input}

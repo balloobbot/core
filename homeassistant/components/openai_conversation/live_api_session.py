@@ -2,7 +2,7 @@
 
 import asyncio
 import base64
-from collections.abc import Callable
+from collections.abc import AsyncGenerator, Callable
 from dataclasses import dataclass, replace
 import json
 import re
@@ -27,23 +27,24 @@ from openai.types.live.responses_delegation_config_param import (
     ResponsesDelegationConfigParam,
 )
 
-from homeassistant.components import conversation
+from homeassistant.components import conversation, tts
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import llm
 from homeassistant.helpers.json import json_dumps
 
-from .const import LOGGER
+from .const import CONNECT_TIMEOUT, ERROR_TALKING_TO_OPENAI, LOGGER
 from .entity import _format_tool
-from .live_session import (
-    CONNECT_TIMEOUT,
-    ERROR_TALKING_TO_OPENAI,
-    LIVE_OUTPUT_FORMAT,
-    LIVE_SAMPLE_RATE,
-    LIVE_SAMPLE_WIDTH,
-    MS_PER_AUDIO_CHUNK,
-    _async_one_delta,
+
+# The audio of a session, in both directions: PCM at 24 kHz, 16-bit mono
+LIVE_SAMPLE_RATE: Final = 24000
+LIVE_SAMPLE_WIDTH = 2
+LIVE_OUTPUT_FORMAT = tts.PcmFormat(
+    sample_rate=LIVE_SAMPLE_RATE, sample_width=LIVE_SAMPLE_WIDTH, channels=1
 )
+
+# Audio of the user in one event to the API. The pipeline sends chunks of 10 ms.
+MS_PER_AUDIO_CHUNK = 40
 
 # The live model speaks and has no tools. It gets the prompt of the user, and
 # not the prompt of the LLM APIs: the backend model has that one.
@@ -680,6 +681,14 @@ def _format_backend_tool(
         parameters=spec["parameters"],
         strict=spec["strict"],
     )
+
+
+async def _async_one_delta(
+    delta: conversation.AssistantContentDeltaDict,
+) -> AsyncGenerator[conversation.AssistantContentDeltaDict]:
+    """Yield one assistant message as chat log deltas."""
+    yield {"role": "assistant"}
+    yield delta
 
 
 def _history_items(contents: list[conversation.Content]) -> list[InitialItemParam]:

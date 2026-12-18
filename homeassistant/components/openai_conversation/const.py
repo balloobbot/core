@@ -144,10 +144,10 @@ LIVE_VOICES = (
     "shimmer",
     "verse",
 )
-# A model with this prefix uses the Live API, other models the Realtime API
+# The models of the Live API have this prefix
 LIVE_API_MODEL_PREFIX = "gpt-live-"
-LIVE_MODELS = ("gpt-realtime-2.1", "gpt-live-1.2")
-RECOMMENDED_LIVE_MODEL = "gpt-realtime-2.1"
+LIVE_MODELS = ("gpt-live-1.2",)
+RECOMMENDED_LIVE_MODEL = "gpt-live-1.2"
 RECOMMENDED_LIVE_VOICE = "marin"
 RECOMMENDED_LIVE_OPTIONS = {
     CONF_LLM_HASS_API: [llm.LLM_API_ASSIST],
@@ -155,6 +155,10 @@ RECOMMENDED_LIVE_OPTIONS = {
     CONF_CHAT_MODEL: RECOMMENDED_LIVE_MODEL,
     CONF_VOICE: RECOMMENDED_LIVE_VOICE,
 }
+# Seconds to wait for the connection to the Live API, and for the start of
+# its session
+CONNECT_TIMEOUT = 10
+ERROR_TALKING_TO_OPENAI = "Error talking to OpenAI"
 
 SUPPORTED_FLEX_SERVICE_TIERS_MODELS = {
     "gpt-6.1-sol",

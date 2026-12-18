@@ -28,7 +28,7 @@ from homeassistant.const import (
 )
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import llm
-from homeassistant.helpers.field_visibility import ConditionOperator, FieldCondition
+from homeassistant.helpers.field_visibility import FieldCondition
 from homeassistant.helpers.httpx_client import get_async_client
 from homeassistant.helpers.selector import (
     NumberSelector,
@@ -78,7 +78,6 @@ from .const import (
     DEFAULT_STT_PROMPT,
     DEFAULT_TTS_NAME,
     DOMAIN,
-    LIVE_API_MODEL_PREFIX,
     LIVE_MODELS,
     LIVE_VOICES,
     RECOMMENDED_AI_TASK_OPTIONS,
@@ -994,18 +993,8 @@ class OpenAISubentryLiveFlowHandler(ConfigSubentryFlow):
                         options=list(LIVE_MODELS), mode=SelectSelectorMode.DROPDOWN
                     )
                 ),
-                data_entry_flow.Optional(
-                    CONF_BACKEND_MODEL,
-                    default=RECOMMENDED_CHAT_MODEL,
-                    visible={
-                        "field": CONF_CHAT_MODEL,
-                        "operator": ConditionOperator.IN,
-                        "value": [
-                            model
-                            for model in LIVE_MODELS
-                            if model.startswith(LIVE_API_MODEL_PREFIX)
-                        ],
-                    },
+                probatio.Optional(
+                    CONF_BACKEND_MODEL, default=RECOMMENDED_CHAT_MODEL
                 ): str,
                 probatio.Required(
                     CONF_VOICE, default=RECOMMENDED_LIVE_VOICE

@@ -27,6 +27,7 @@ from pytest_homeassistant.common import MockConfigEntry
 
 from homeassistant.components import conversation
 from homeassistant.components.openai_conversation.const import (
+    CONF_BACKEND_MODEL,
     CONF_CHAT_MODEL,
     CONF_VOICE,
     DEFAULT_AI_TASK_NAME,
@@ -50,6 +51,7 @@ from homeassistant.setup import async_setup_component
 
 AGENT_ID = "conversation.openai_live"
 CONVERSATION_ID = "mock-conversation-id"
+LIVE_MODEL = "gpt-live-1.2"
 INPUT_FORMAT = PcmFormat(sample_rate=16000, sample_width=2, channels=1)
 OUTPUT_FORMAT = PcmFormat(sample_rate=24000, sample_width=2, channels=1)
 
@@ -364,7 +366,11 @@ def mock_create_speech() -> Generator[MagicMock]:
 @pytest.fixture
 def live_subentry_data() -> dict[str, Any]:
     """Return the options of the live conversation entity."""
-    return {CONF_VOICE: "cedar"}
+    return {
+        CONF_CHAT_MODEL: LIVE_MODEL,
+        CONF_BACKEND_MODEL: "gpt-4.1",
+        CONF_VOICE: "cedar",
+    }
 
 
 @pytest.fixture
@@ -414,7 +420,6 @@ def audio_output(audio_input: MockAudioInput) -> Mock:
         spec=["hung_up", "async_start", "async_write", "async_clear", "async_hang_up"]
     )
     output.hung_up = False
-    output.async_clear.return_value = 0
 
     def hang_up() -> None:
         output.hung_up = True
