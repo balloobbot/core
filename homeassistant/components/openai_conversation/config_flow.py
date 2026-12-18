@@ -952,6 +952,9 @@ class OpenAISubentryLiveFlowHandler(ConfigSubentryFlow):
             return self.async_abort(reason="entry_not_loaded")
 
         if user_input is not None:
+            if not user_input[CONF_CHAT_MODEL].startswith(LIVE_API_MODEL_PREFIX):
+                # Only the Live API has a backend model
+                user_input.pop(CONF_BACKEND_MODEL, None)
             # The input replaces the options, because a field that the user
             # made empty is not in the input
             if self._is_new:
@@ -970,6 +973,17 @@ class OpenAISubentryLiveFlowHandler(ConfigSubentryFlow):
         suggested_llm_apis = options.get(CONF_LLM_HASS_API) or []
         if isinstance(suggested_llm_apis, str):
             suggested_llm_apis = [suggested_llm_apis]
+        # A condition cannot test the prefix of a model. The backend model
+        # hides for the Realtime API models that the form knows, so it also
+        # shows for another Realtime API model that the user types.
+        realtime_models = sorted(
+            model
+            for model in {
+                *LIVE_MODELS,
+                options.get(CONF_CHAT_MODEL, RECOMMENDED_LIVE_MODEL),
+            }
+            if not model.startswith(LIVE_API_MODEL_PREFIX)
+        )
 
         step_schema: VolDictType = {}
         if self._is_new:
@@ -991,7 +1005,9 @@ class OpenAISubentryLiveFlowHandler(ConfigSubentryFlow):
                     CONF_CHAT_MODEL, default=RECOMMENDED_LIVE_MODEL
                 ): SelectSelector(
                     SelectSelectorConfig(
-                        options=list(LIVE_MODELS), mode=SelectSelectorMode.DROPDOWN
+                        options=list(LIVE_MODELS),
+                        mode=SelectSelectorMode.DROPDOWN,
+                        custom_value=True,
                     )
                 ),
                 data_entry_flow.Optional(
@@ -999,12 +1015,8 @@ class OpenAISubentryLiveFlowHandler(ConfigSubentryFlow):
                     default=RECOMMENDED_CHAT_MODEL,
                     visible={
                         "field": CONF_CHAT_MODEL,
-                        "operator": ConditionOperator.IN,
-                        "value": [
-                            model
-                            for model in LIVE_MODELS
-                            if model.startswith(LIVE_API_MODEL_PREFIX)
-                        ],
+                        "operator": ConditionOperator.NOT_IN,
+                        "value": realtime_models,
                     },
                 ): str,
                 probatio.Required(

@@ -1930,6 +1930,16 @@ async def test_live_reconfigure(
             {CONF_CHAT_MODEL: "gpt-realtime-2.1"},
             id="realtime_api_no_backend",
         ),
+        pytest.param(
+            {CONF_CHAT_MODEL: "gpt-live-2"},
+            {CONF_CHAT_MODEL: "gpt-live-2", CONF_BACKEND_MODEL: "gpt-6-luna"},
+            id="typed_live_api_default_backend",
+        ),
+        pytest.param(
+            {CONF_CHAT_MODEL: "gpt-realtime-3", CONF_BACKEND_MODEL: "gpt-6-sol"},
+            {CONF_CHAT_MODEL: "gpt-realtime-3"},
+            id="typed_realtime_api_no_backend",
+        ),
     ],
 )
 async def test_live_reconfigure_model(
@@ -1972,6 +1982,65 @@ async def test_live_reconfigure_model(
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "reconfigure_successful"
     assert subentry.data == {CONF_VOICE: "marin", **expected}
+
+
+@pytest.mark.parametrize(
+    ("stored", "realtime_models"),
+    [
+        pytest.param(
+            {CONF_CHAT_MODEL: "gpt-live-1.1", CONF_BACKEND_MODEL: "gpt-6-sol"},
+            ["gpt-realtime-2.1"],
+            id="live_api",
+        ),
+        pytest.param(
+            {CONF_CHAT_MODEL: "gpt-realtime-2"},
+            ["gpt-realtime-2", "gpt-realtime-2.1"],
+            id="realtime_api",
+        ),
+    ],
+)
+async def test_live_reconfigure_stored_model_not_in_list(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_init_component,
+    stored: dict[str, str],
+    realtime_models: list[str],
+) -> None:
+    """Test the form shows and takes a stored model that is not in its list."""
+    subentry = config_entries.ConfigSubentry(
+        data=MappingProxyType({**stored, CONF_VOICE: "cedar"}),
+        subentry_type="live",
+        title="Front door",
+        unique_id=None,
+    )
+    hass.config_entries.async_add_subentry(mock_config_entry, subentry)
+    await hass.async_block_till_done()
+
+    subentry_flow = await mock_config_entry.start_subentry_reconfigure_flow(
+        hass, subentry.subentry_id
+    )
+    assert subentry_flow.get("type") is FlowResultType.FORM
+    keys = {key.schema: key for key in subentry_flow["data_schema"].schema}
+    assert {
+        name: key.description["suggested_value"]
+        for name, key in keys.items()
+        if key.description
+    } == {**stored, CONF_LLM_HASS_API: [], CONF_VOICE: "cedar"}
+    # The backend model only hides for a model of the Realtime API
+    assert keys[CONF_BACKEND_MODEL].visible == {
+        "field": CONF_CHAT_MODEL,
+        "operator": "not_in",
+        "value": realtime_models,
+    }
+
+    result = await hass.config_entries.subentries.async_configure(
+        subentry_flow["flow_id"], {**stored, CONF_VOICE: "marin"}
+    )
+    await hass.async_block_till_done()
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reconfigure_successful"
+    assert subentry.data == {**stored, CONF_VOICE: "marin"}
 
 
 async def test_reauth(hass: HomeAssistant) -> None:
