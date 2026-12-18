@@ -41,6 +41,7 @@ from homeassistant.setup import async_setup_component
 from homeassistant.util.dt import utcnow
 
 from . import MockAgent
+from .common import LIVE_AGENT_ID
 
 AGENT_ID_OPTIONS = [
     None,
@@ -182,6 +183,23 @@ async def test_http_api_wrong_data(
     assert resp.status == HTTPStatus.BAD_REQUEST
 
 
+@pytest.mark.usefixtures("init_live_agent")
+async def test_http_api_no_text(
+    hass: HomeAssistant, hass_client: ClientSessionGenerator
+) -> None:
+    """Test the HTTP conversation API with an entity that takes no text."""
+    client = await hass_client()
+
+    resp = await client.post(
+        "/api/conversation/process", json={"text": "Hello", "agent_id": LIVE_AGENT_ID}
+    )
+
+    assert resp.status == HTTPStatus.BAD_REQUEST
+    assert await resp.json() == {
+        "message": "Conversation entity conversation.live_agent does not take text"
+    }
+
+
 async def test_http_processing_intent_with_device_satellite_ids(
     hass: HomeAssistant,
     init_components,
@@ -258,6 +276,29 @@ async def test_ws_api(
     assert msg["success"]
     assert msg["result"] == snapshot
     assert msg["result"]["response"]["data"]["code"] == "no_intent_match"
+
+
+@pytest.mark.usefixtures("init_live_agent")
+async def test_ws_api_no_text(
+    hass: HomeAssistant, hass_ws_client: WebSocketGenerator
+) -> None:
+    """Test the Websocket conversation API with an entity that takes no text."""
+    client = await hass_ws_client(hass)
+
+    await client.send_json_auto_id(
+        {"type": "conversation/process", "text": "Hello", "agent_id": LIVE_AGENT_ID}
+    )
+
+    msg = await client.receive_json()
+
+    assert not msg["success"]
+    assert msg["error"] == {
+        "code": "home_assistant_error",
+        "message": "Conversation entity conversation.live_agent does not take text",
+        "translation_domain": "conversation",
+        "translation_key": "text_not_supported",
+        "translation_placeholders": {"entity_id": LIVE_AGENT_ID},
+    }
 
 
 async def test_ws_api_with_device_satellite_ids(

@@ -10,6 +10,7 @@ from homeassistant.components import conversation, tts
 from homeassistant.components.conversation import agent_manager
 from homeassistant.const import STATE_UNKNOWN
 from homeassistant.core import Context, HomeAssistant
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import chat_session, llm
 from homeassistant.util import dt as dt_util
 
@@ -189,7 +190,10 @@ async def test_converse_no_text(hass: HomeAssistant) -> None:
     assert agent_info.supports_live
     assert not agent_info.supports_text
 
-    with pytest.raises(ValueError, match="does not take text"):
+    with pytest.raises(ServiceValidationError) as exc_info:
         await conversation.async_converse(
             hass, "Hello", None, Context(), agent_id=LIVE_AGENT_ID
         )
+    assert exc_info.value.translation_domain == "conversation"
+    assert exc_info.value.translation_key == "text_not_supported"
+    assert exc_info.value.translation_placeholders == {"entity_id": LIVE_AGENT_ID}
