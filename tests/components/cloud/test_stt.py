@@ -298,6 +298,42 @@ def _metadata(language: str) -> SpeechMetadata:
 
 
 @pytest.mark.usefixtures("setup_stt")
+async def test_prepare_stt(hass: HomeAssistant, cloud: MagicMock) -> None:
+    """Test preparation connects only for requests that will use STT v2."""
+    entity = async_get_speech_to_text_entity(hass, ENTITY_ID)
+    assert entity
+    await entity.async_prepare(_metadata("de-DE"))
+    cloud.stt_v2.connect.assert_not_called()
+
+    await async_update_preview_feature(hass, DOMAIN, PREVIEW_FEATURE_STT_V2, True)
+    await entity.async_prepare(_metadata("hy-AM"))
+    cloud.stt_v2.connect.assert_not_called()
+
+    await entity.async_prepare(_metadata("de-DE"))
+    cloud.stt_v2.connect.assert_awaited_once()
+    cloud.stt_v2.process_stt.assert_not_called()
+
+
+@pytest.mark.usefixtures("setup_stt")
+async def test_prepare_stt_failure(
+    hass: HomeAssistant, cloud: MagicMock, hass_client: ClientSessionGenerator
+) -> None:
+    """Test a failed connection during preparation still allows transcription."""
+    await async_update_preview_feature(hass, DOMAIN, PREVIEW_FEATURE_STT_V2, True)
+    cloud.stt_v2.connect.side_effect = SpeechToTextV2Error("Cannot connect")
+    cloud.stt_v2.process_stt.return_value = STTResponse(True, "Lights on")
+
+    entity = async_get_speech_to_text_entity(hass, ENTITY_ID)
+    assert entity
+    await entity.async_prepare(_metadata("de-DE"))
+    cloud.stt_v2.connect.assert_awaited_once()
+    assert await _process_audio(hass_client) == {
+        "text": "Lights on",
+        "result": "success",
+    }
+
+
+@pytest.mark.usefixtures("setup_stt")
 async def test_stt_v2_disabled_by_default(
     hass: HomeAssistant,
     cloud: MagicMock,

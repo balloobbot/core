@@ -167,6 +167,18 @@ class CloudProviderEntity(SpeechToTextEntity):
             await self.cloud.stt_v2.disconnect()
 
     @override
+    async def async_prepare(self, metadata: SpeechMetadata) -> None:
+        """Open the persistent connection if this language uses STT v2."""
+        if not self._use_stt_v2(metadata):
+            return
+
+        try:
+            await self.cloud.stt_v2.connect()
+        except SpeechToTextV2Error as err:
+            # Transcription can still open the connection.
+            _LOGGER.debug("Could not prepare speech-to-text: %s", err)
+
+    @override
     async def async_process_audio_stream(
         self, metadata: SpeechMetadata, stream: AsyncIterable[bytes]
     ) -> SpeechResult:
