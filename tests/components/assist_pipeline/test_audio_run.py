@@ -156,6 +156,57 @@ async def test_accepted_runs_the_pipeline(
 
 
 @pytest.mark.usefixtures("init_components")
+@pytest.mark.parametrize("accept", [True, False])
+async def test_prepare_stt_during_verification(
+    hass: HomeAssistant, mock_stt_provider_entity: MockSTTProviderEntity, accept: bool
+) -> None:
+    """Test verification and transcription do not wait for STT preparation."""
+    websocket = FakeWebsocket()
+    finish = asyncio.Event()
+
+    async def prepare(metadata: stt.SpeechMetadata) -> None:
+        await finish.wait()
+
+    with (
+        patch(
+            "homeassistant.components.voice_support.async_verifies_wake_word",
+            return_value=True,
+        ),
+        patch.object(
+            mock_stt_provider_entity, "async_prepare", side_effect=prepare
+        ) as prepare_stt,
+    ):
+        run = hass.async_create_task(
+            _async_run_pipeline(
+                hass,
+                _audio_stream(WAKE, COMMAND),
+                client=MockClient(websocket=websocket),
+            )
+        )
+        try:
+            prepare_stt.assert_awaited_once()
+            assert prepare_stt.await_args.args[0].language == "en-US"
+            assert not mock_stt_provider_entity.calls
+
+            if accept:
+                websocket.queue_answer(accepted(MS_PER_CHUNK))
+                websocket.queue_answer(speech_ended(2 * MS_PER_CHUNK))
+            else:
+                websocket.queue_answer(rejected())
+            async with asyncio.timeout(1):
+                events = await run
+        finally:
+            finish.set()
+
+    if accept:
+        assert events[1].type is PipelineEventType.WAKE_WORD_END
+        assert b"".join(mock_stt_provider_entity.received) == COMMAND
+    else:
+        assert events[1].type is PipelineEventType.WAKE_WORD_REJECTED
+        assert not mock_stt_provider_entity.calls
+
+
+@pytest.mark.usefixtures("init_components")
 async def test_rejected_ends_the_run(
     hass: HomeAssistant, mock_stt_provider_entity: MockSTTProviderEntity
 ) -> None:
@@ -338,8 +389,10 @@ async def test_no_provider_is_the_pipeline_as_it_was(
     hass: HomeAssistant, mock_stt_provider_entity: MockSTTProviderEntity
 ) -> None:
     """Test nothing registered leaves the stream exactly as it was."""
-    events = await _async_run_pipeline(hass, _audio_stream(WAKE, COMMAND))
+    with patch.object(mock_stt_provider_entity, "async_prepare") as prepare:
+        events = await _async_run_pipeline(hass, _audio_stream(WAKE, COMMAND))
 
+    prepare.assert_not_called()
     assert events[1].type is PipelineEventType.WAKE_WORD_END
     assert b"".join(mock_stt_provider_entity.received) == COMMAND
 

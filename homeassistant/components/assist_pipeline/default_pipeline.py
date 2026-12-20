@@ -1094,6 +1094,21 @@ class _DefaultPipelineProcessor:
         stt_audio_buffer: list[EnhancedAudioChunk] = []
         stt_processed_stream: AsyncIterable[EnhancedAudioChunk] | None = None
 
+        if (
+            current_stage == PipelineStage.STT
+            and request.wake_word_audio_ms
+            and request.wake_word_phrase
+            and isinstance(self.stt_provider, stt.SpeechToTextEntity)
+            and voice_support.async_verifies_wake_word(
+                self.host.hass, request.wake_word_phrase
+            )
+        ):
+            assert request.stt_metadata is not None
+            self.host.hass.async_create_background_task(
+                self.stt_provider.async_prepare(request.stt_metadata),
+                f"prepare speech-to-text {self.stt_provider.entity_id}",
+            )
+
         if request.stt_stream is not None:
             stt_processed_stream = await self._audio_input.async_open(request)
             if stt_processed_stream is None:

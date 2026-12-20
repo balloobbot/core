@@ -127,6 +127,13 @@ class SpeechToTextEntity(RestoreEntity):
             async for result in results:
                 yield result
 
+    async def async_prepare(self, metadata: SpeechMetadata) -> None:
+        """Prepare for a possible audio stream, for example by opening a connection.
+
+        Processing may start before preparation finishes or without preparation.
+        A rejected wake word can leave preparation without a stream.
+        """
+
     async def async_process_audio_stream(
         self, metadata: SpeechMetadata, stream: AsyncIterable[bytes]
     ) -> SpeechResult:
