@@ -1,15 +1,20 @@
 """Intents for the todo integration."""
 
-import dataclasses
-from typing import override
+from typing import cast, override
 
 import probatio
 
+from homeassistant.const import TargetKey
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import intent
 
-from . import TodoItem, TodoItemStatus, TodoListEntity
-from .const import DATA_COMPONENT, DOMAIN
+from .const import (
+    DATA_COMPONENT,
+    DOMAIN,
+    TodoItemStatus,
+    TodoService,
+    TodoServiceArgument,
+)
 
 INTENT_LIST_ADD_ITEM = "HassListAddItem"
 INTENT_LIST_COMPLETE_ITEM = "HassListCompleteItem"
@@ -24,7 +29,7 @@ async def async_setup_intents(hass: HomeAssistant) -> None:
 
 
 class ListBaseIntentHandler(intent.IntentHandler):
-    """Base class for toto intent handlers."""
+    """Base class for to-do intent handlers."""
 
     slot_schema = {
         probatio.Required("item"): intent.non_empty_string,
@@ -32,9 +37,7 @@ class ListBaseIntentHandler(intent.IntentHandler):
     }
     platforms = {DOMAIN}
 
-    async def _async_do_handle(self, target_list: TodoListEntity, item: str) -> None:
-        """Execute action specific to this intent handler."""
-        raise NotImplementedError
+    service: TodoService
 
     @override
     async def async_handle(self, intent_obj: intent.Intent) -> intent.IntentResponse:
@@ -44,8 +47,6 @@ class ListBaseIntentHandler(intent.IntentHandler):
         slots = self.async_validate_slots(intent_obj.slots)
         item = slots["item"]["value"].strip()
         list_name = slots["name"]["value"]
-
-        target_list: TodoListEntity | None = None
 
         # Find matching list
         match_constraints = intent.MatchTargetsConstraints(
@@ -57,16 +58,54 @@ class ListBaseIntentHandler(intent.IntentHandler):
                 result=match_result, constraints=match_constraints
             )
 
-        target_list = hass.data[DATA_COMPONENT].get_entity(
-            match_result.states[0].entity_id
-        )
-        if target_list is None:
+        entity_id = match_result.states[0].entity_id
+        if hass.data[DATA_COMPONENT].get_entity(entity_id) is None:
             raise intent.IntentHandleError(
                 f"No to-do list: {list_name}", "list_not_found"
             )
 
-        # Execute specific action
-        await self._async_do_handle(target_list, item)
+        target: dict[str, str] = {TargetKey.ENTITY_ID: entity_id}
+        if self.service == TodoService.ADD_ITEM:
+            data: dict[str, str] = {
+                TodoServiceArgument.ITEM: item[:1].upper() + item[1:]
+            }
+        else:
+            # Voice matches summaries case-insensitively. The services match exactly.
+            result = await hass.services.async_call(
+                DOMAIN,
+                TodoService.GET_ITEMS,
+                {TodoServiceArgument.STATUS: TodoItemStatus.NEEDS_ACTION}
+                if self.service == TodoService.UPDATE_ITEM
+                else None,
+                target=target,
+                context=intent_obj.context,
+                blocking=True,
+                return_response=True,
+            )
+            uid = None
+            for candidate in cast(dict, result)[entity_id]["items"]:
+                if (
+                    item == candidate.get("uid")
+                    or item.casefold() == candidate.get("summary", "").casefold()
+                ):
+                    uid = candidate.get("uid")
+                    break
+            if not uid:
+                raise intent.IntentHandleError(
+                    f"Item '{item}' not found on list", "item_not_found"
+                )
+            data = {TodoServiceArgument.ITEM: uid}
+            if self.service == TodoService.UPDATE_ITEM:
+                data[TodoServiceArgument.STATUS] = TodoItemStatus.COMPLETED
+
+        await hass.services.async_call(
+            DOMAIN,
+            self.service,
+            data,
+            target=target,
+            context=intent_obj.context,
+            blocking=True,
+        )
 
         # Build intent response
         response: intent.IntentResponse = intent_obj.create_response()
@@ -75,7 +114,7 @@ class ListBaseIntentHandler(intent.IntentHandler):
                 intent.IntentResponseTarget(
                     type=intent.IntentResponseTargetType.ENTITY,
                     name=list_name,
-                    id=target_list.entity_id,
+                    id=entity_id,
                 )
             ]
         )
@@ -87,17 +126,7 @@ class ListAddItemIntentHandler(ListBaseIntentHandler):
 
     intent_type = INTENT_LIST_ADD_ITEM
     description = "Add item to a todo list"
-
-    @override
-    async def _async_do_handle(self, target_list: TodoListEntity, item: str) -> None:
-        """Execute action specific to this intent handler."""
-        # Format item summary with first letter capitalized and rest as-is
-        summary = item[:1].upper() + item[1:] if item else item
-
-        # Add to list
-        await target_list.async_create_todo_item(
-            TodoItem(summary=summary, status=TodoItemStatus.NEEDS_ACTION)
-        )
+    service = TodoService.ADD_ITEM
 
 
 class ListCompleteItemIntentHandler(ListBaseIntentHandler):
@@ -105,29 +134,7 @@ class ListCompleteItemIntentHandler(ListBaseIntentHandler):
 
     intent_type = INTENT_LIST_COMPLETE_ITEM
     description = "Complete item on a todo list"
-
-    @override
-    async def _async_do_handle(self, target_list: TodoListEntity, item: str) -> None:
-        """Execute action specific to this intent handler."""
-
-        # Find item in list
-        matching_item = None
-        for todo_item in target_list.todo_items or ():
-            if (
-                item == todo_item.uid
-                or item.casefold() == (todo_item.summary or "").casefold()
-            ) and todo_item.status == TodoItemStatus.NEEDS_ACTION:
-                matching_item = todo_item
-                break
-        if not matching_item or not matching_item.uid:
-            raise intent.IntentHandleError(
-                f"Item '{item}' not found on list", "item_not_found"
-            )
-
-        # Mark as completed
-        await target_list.async_update_todo_item(
-            dataclasses.replace(matching_item, status=TodoItemStatus.COMPLETED)
-        )
+    service = TodoService.UPDATE_ITEM
 
 
 class ListRemoveItemIntentHandler(ListBaseIntentHandler):
@@ -135,24 +142,4 @@ class ListRemoveItemIntentHandler(ListBaseIntentHandler):
 
     intent_type = INTENT_LIST_REMOVE_ITEM
     description = "Remove one or more items from a todo list"
-
-    @override
-    async def _async_do_handle(self, target_list: TodoListEntity, item: str) -> None:
-        """Execute action specific to this intent handler."""
-
-        # Find item in list
-        matching_item = None
-        for todo_item in target_list.todo_items or ():
-            if (
-                item == todo_item.uid
-                or item.casefold() == (todo_item.summary or "").casefold()
-            ):
-                matching_item = todo_item
-                break
-        if not matching_item or not matching_item.uid:
-            raise intent.IntentHandleError(
-                f"Item '{item}' not found on list", "item_not_found"
-            )
-
-        # Remove items
-        await target_list.async_delete_todo_items(uids=[matching_item.uid])
+    service = TodoService.REMOVE_ITEM

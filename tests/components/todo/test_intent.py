@@ -4,7 +4,7 @@ import datetime as dt
 from unittest.mock import patch
 
 import pytest
-from pytest_homeassistant.common import async_mock_service
+from pytest_homeassistant.common import MockUser
 from pytest_homeassistant.typing import WebSocketGenerator
 
 from homeassistant.components import conversation
@@ -14,10 +14,12 @@ from homeassistant.components.todo import (
     TodoItem,
     TodoItemStatus,
     TodoListEntity,
+    TodoListEntityFeature,
     intent as todo_intent,
 )
 from homeassistant.config_entries import ConfigEntryState
-from homeassistant.core import HomeAssistant
+from homeassistant.core import Context, HomeAssistant
+from homeassistant.exceptions import Unauthorized
 from homeassistant.helpers import intent
 from homeassistant.setup import async_setup_component
 
@@ -31,6 +33,41 @@ async def setup_intents(hass: HomeAssistant) -> None:
     await todo_intent.async_setup_intents(hass)
 
 
+@pytest.mark.parametrize(
+    "intent_type",
+    [
+        todo_intent.INTENT_LIST_ADD_ITEM,
+        todo_intent.INTENT_LIST_COMPLETE_ITEM,
+        todo_intent.INTENT_LIST_REMOVE_ITEM,
+    ],
+)
+async def test_read_only_user(
+    hass: HomeAssistant, hass_read_only_user: MockUser, intent_type: str
+) -> None:
+    """A read-only user cannot change a to-do list."""
+    item = TodoItem(summary="Milk", uid="1", status=TodoItemStatus.NEEDS_ACTION)
+    entity = MockTodoListEntity([item])
+    entity._attr_supported_features = (
+        TodoListEntityFeature.CREATE_TODO_ITEM
+        | TodoListEntityFeature.UPDATE_TODO_ITEM
+        | TodoListEntityFeature.DELETE_TODO_ITEM
+    )
+    entity._attr_name = "Groceries"
+    await create_mock_platform(hass, [entity])
+
+    with pytest.raises(intent.IntentUnexpectedError) as err:
+        await intent.async_handle(
+            hass,
+            "test",
+            intent_type,
+            {"name": {"value": "Groceries"}, "item": {"value": "milk"}},
+            assistant=conversation.DOMAIN,
+            context=Context(user_id=hass_read_only_user.id),
+        )
+    assert isinstance(err.value.__cause__, Unauthorized)
+    assert entity.items == [item]
+
+
 async def test_add_item_intent(
     hass: HomeAssistant,
     hass_ws_client: WebSocketGenerator,
@@ -40,10 +77,12 @@ async def test_add_item_intent(
     await todo_intent.async_setup_intents(hass)
 
     entity1 = MockTodoListEntity()
+    entity1._attr_supported_features = TodoListEntityFeature.CREATE_TODO_ITEM
     entity1._attr_name = "List 1"
     entity1.entity_id = "todo.list_1"
 
     entity2 = MockTodoListEntity()
+    entity2._attr_supported_features = TodoListEntityFeature.CREATE_TODO_ITEM
     entity2._attr_name = "List 2"
     entity2.entity_id = "todo.list_2"
 
@@ -195,6 +234,7 @@ async def test_complete_item_intent(
             TodoItem(summary="Wine", uid="2", status=TodoItemStatus.NEEDS_ACTION),
         ]
     )
+    entity1._attr_supported_features = TodoListEntityFeature.UPDATE_TODO_ITEM
     entity1._attr_name = "List 1"
     entity1.entity_id = "todo.list_1"
 
@@ -206,7 +246,6 @@ async def test_complete_item_intent(
     assert entity1.items[0].status == TodoItemStatus.NEEDS_ACTION
 
     # Complete item
-    async_mock_service(hass, DOMAIN, todo_intent.INTENT_LIST_COMPLETE_ITEM)
     response = await intent.async_handle(
         hass,
         DOMAIN,
@@ -310,6 +349,7 @@ async def test_remove_item_intent(
             TodoItem(summary="beer", uid="3", status=TodoItemStatus.COMPLETED),
         ]
     )
+    entity1._attr_supported_features = TodoListEntityFeature.DELETE_TODO_ITEM
     entity1._attr_name = "List 1"
     entity1.entity_id = "todo.list_1"
 
@@ -320,7 +360,6 @@ async def test_remove_item_intent(
     assert len(entity1.items) == 3
 
     # Remove item
-    async_mock_service(hass, DOMAIN, todo_intent.INTENT_LIST_REMOVE_ITEM)
     response = await intent.async_handle(
         hass,
         DOMAIN,
