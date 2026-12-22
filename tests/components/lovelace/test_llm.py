@@ -12,10 +12,7 @@ from pytest_homeassistant.common import MockUser, async_capture_events
 
 from homeassistant.components import frontend, llm as llm_component
 from homeassistant.components.lovelace import DOMAIN, dashboard
-from homeassistant.components.lovelace.const import (
-    EVENT_LOVELACE_UPDATED,
-    LOVELACE_DATA,
-)
+from homeassistant.components.lovelace.const import LOVELACE_DATA
 from homeassistant.components.lovelace.llm import (
     CreateDashboardTool,
     DeleteDashboardTool,
@@ -27,6 +24,7 @@ from homeassistant.components.lovelace.llm import (
     UpdateDashboardTool,
     async_get_tools,
 )
+from homeassistant.const import EVENT_LOVELACE_UPDATED
 from homeassistant.core import Context, HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import llm
