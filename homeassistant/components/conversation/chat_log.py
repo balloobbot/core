@@ -13,7 +13,7 @@ from typing import Any, Literal, TypedDict, cast
 import probatio
 
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.exceptions import HomeAssistantError, TemplateError
+from homeassistant.exceptions import HomeAssistantError, TemplateError, Unauthorized
 from homeassistant.helpers import chat_session, frame, intent, llm, template
 from homeassistant.util.dt import utcnow
 from homeassistant.util.hass_dict import HassKey
@@ -899,6 +899,13 @@ class ChatLog:
             and llm_api_key == self._llm_api_key
             and user_extra_system_prompt in (None, self.extra_system_prompt)
         ):
+            try:
+                await llm.async_check_api_access(self.llm_api.api, llm_context)
+            except Unauthorized:
+                self.llm_api = None
+                self._llm_api_key = None
+                raise
+
             # Keep the system prompt and tools static between turns, so LLM
             # providers can cache them. Tool calls use the context of this turn.
             self.llm_api.llm_context = llm_context
