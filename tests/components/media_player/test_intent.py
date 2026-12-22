@@ -4,7 +4,7 @@ import math
 from unittest.mock import patch
 
 import pytest
-from pytest_homeassistant.common import MockEntityPlatform, async_mock_service
+from pytest_homeassistant.common import MockEntityPlatform, MockUser, async_mock_service
 
 from homeassistant.components.media_player import (
     DOMAIN,
@@ -27,7 +27,7 @@ from homeassistant.const import (
     EntityStateAttribute,
 )
 from homeassistant.core import Context, HomeAssistant
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError, Unauthorized
 from homeassistant.helpers import (
     area_registry as ar,
     entity_registry as er,
@@ -1010,19 +1010,8 @@ async def test_volume_relative_media_player_intent(
             self._attr_volume_level = volume
 
     idle_entity = VolumeTestMediaPlayer()
-    idle_entity.hass = hass
-    idle_entity.platform = MockEntityPlatform(hass)
-    idle_entity.entity_id = f"{DOMAIN}.idle_media_player"
+    idle_entity._attr_name = "Idle Media Player"
     await component.async_add_entities([idle_entity])
-
-    hass.states.async_set(
-        idle_entity.entity_id,
-        STATE_IDLE,
-        attributes={
-            EntityStateAttribute.SUPPORTED_FEATURES: MediaPlayerEntityFeature.VOLUME_SET,
-            EntityStateAttribute.FRIENDLY_NAME: "Idle Media Player",
-        },
-    )
 
     idle_expected_volume = default_volume
 
@@ -1047,19 +1036,9 @@ async def test_volume_relative_media_player_intent(
 
     # Multiple media players (playing one should be targeted)
     playing_entity = VolumeTestMediaPlayer()
-    playing_entity.hass = hass
-    playing_entity.platform = MockEntityPlatform(hass)
-    playing_entity.entity_id = f"{DOMAIN}.playing_media_player"
+    playing_entity._attr_name = "Playing Media Player"
+    playing_entity._attr_state = MediaPlayerState.PLAYING
     await component.async_add_entities([playing_entity])
-
-    hass.states.async_set(
-        playing_entity.entity_id,
-        STATE_PLAYING,
-        attributes={
-            EntityStateAttribute.SUPPORTED_FEATURES: MediaPlayerEntityFeature.VOLUME_SET,
-            EntityStateAttribute.FRIENDLY_NAME: "Playing Media Player",
-        },
-    )
 
     playing_expected_volume = default_volume
     assert playing_entity.volume_level is not None
@@ -1167,6 +1146,57 @@ async def test_volume_relative_media_player_intent(
         )
 
 
+@pytest.mark.parametrize("step", ["up", "down", 10])
+async def test_volume_relative_read_only_user(
+    hass: HomeAssistant, hass_read_only_user: MockUser, step: str | int
+) -> None:
+    """A read-only user cannot change the volume."""
+    assert await async_setup_component(hass, DOMAIN, {})
+    await media_player_intent.async_setup_intents(hass)
+
+    class VolumePlayer(MediaPlayerEntity):
+        _attr_name = "Amplifier"
+        _attr_state = MediaPlayerState.ON
+        _attr_supported_features = MediaPlayerEntityFeature.VOLUME_SET
+        _attr_volume_level = 0.5
+
+    player = VolumePlayer()
+    await hass.data[DOMAIN].async_add_entities([player])
+
+    with (
+        patch.object(player, "async_set_volume_level") as set_volume,
+        pytest.raises(intent.IntentHandleError) as err,
+    ):
+        await intent.async_handle(
+            hass,
+            "test",
+            media_player_intent.INTENT_SET_VOLUME_RELATIVE,
+            {"volume_step": {"value": step}},
+            context=Context(user_id=hass_read_only_user.id),
+        )
+    assert isinstance(err.value.__cause__, Unauthorized)
+    set_volume.assert_not_awaited()
+
+
+async def test_volume_relative_unknown_level(hass: HomeAssistant) -> None:
+    """A percentage change requires a known volume."""
+    assert await async_setup_component(hass, DOMAIN, {})
+    await media_player_intent.async_setup_intents(hass)
+    hass.states.async_set(
+        "media_player.amplifier",
+        STATE_PLAYING,
+        {EntityStateAttribute.SUPPORTED_FEATURES: MediaPlayerEntityFeature.VOLUME_SET},
+    )
+
+    with pytest.raises(intent.IntentHandleError, match="Unknown volume"):
+        await intent.async_handle(
+            hass,
+            "test",
+            media_player_intent.INTENT_SET_VOLUME_RELATIVE,
+            {"volume_step": {"value": 10}},
+        )
+
+
 @pytest.mark.parametrize("direction", ["up", "down"])
 async def test_volume_relative_step_only_player(
     hass: HomeAssistant, direction: str
@@ -1221,8 +1251,9 @@ async def test_volume_relative_multiple_media_players_report_all_success(
             self._attr_volume_level = volume
 
     entities = []
-    for index in range(2):
+    for index, level in enumerate((0.3, 0.8)):
         entity = VolumeTestMediaPlayer()
+        entity._attr_volume_level = level
         entity.hass = hass
         entity.platform = MockEntityPlatform(hass)
         entity.entity_id = f"{DOMAIN}.playing_media_player_{index}"
@@ -1257,3 +1288,11 @@ async def test_volume_relative_multiple_media_players_report_all_success(
     assert {result.id for result in response.success_results} == {
         entity.entity_id for entity in entities
     }
+
+    await intent.async_handle(
+        hass,
+        "test",
+        media_player_intent.INTENT_SET_VOLUME_RELATIVE,
+        {"volume_step": {"value": 20}},
+    )
+    assert [entity.volume_level for entity in entities] == pytest.approx([0.6, 1.0])

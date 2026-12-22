@@ -9,13 +9,11 @@ from typing import cast, override
 
 import probatio
 
-from homeassistant.const import STATE_PLAYING
+from homeassistant.const import STATE_PLAYING, TargetKey
 from homeassistant.core import Context, HomeAssistant, State
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv, intent
-from homeassistant.helpers.entity_component import EntityComponent
 
-from . import MediaPlayerEntity
 from .browse_media import SearchMedia
 from .const import (
     DOMAIN,
@@ -31,6 +29,7 @@ from .const import (
     MediaClass,
     MediaPlayerDeviceClass,
     MediaPlayerEntityFeature,
+    MediaPlayerEntityStateAttribute,
     MediaPlayerService,
     MediaPlayerServiceArgument,
     MediaPlayerState,
@@ -425,7 +424,6 @@ class MediaSetVolumeRelativeHandler(intent.IntentHandler):
     async def async_handle(self, intent_obj: intent.Intent) -> intent.IntentResponse:
         """Handle the intent."""
         hass = intent_obj.hass
-        component: EntityComponent[MediaPlayerEntity] = hass.data[DOMAIN]
 
         slots = self.async_validate_slots(intent_obj.slots)
         volume_step = slots["volume_step"]["value"]
@@ -490,25 +488,48 @@ class MediaSetVolumeRelativeHandler(intent.IntentHandler):
                     preferences=match_preferences,
                 )
 
-        target_entity_ids = {s.entity_id for s in match_result.states}
-        target_entities = [
-            e for e in component.entities if e.entity_id in target_entity_ids
-        ]
-
-        if volume_step == "up":
-            coros = [e.async_volume_up() for e in target_entities]
-        elif volume_step == "down":
-            coros = [e.async_volume_down() for e in target_entities]
-        else:
-            coros = [
-                e.async_set_volume_level(
-                    max(0.0, min(1.0, e.volume_level + volume_step))
+        if volume_step in ("up", "down"):
+            service = (
+                MediaPlayerService.VOLUME_UP
+                if volume_step == "up"
+                else MediaPlayerService.VOLUME_DOWN
+            )
+            calls = [
+                hass.services.async_call(
+                    DOMAIN,
+                    service,
+                    target={
+                        TargetKey.ENTITY_ID: [s.entity_id for s in match_result.states]
+                    },
+                    context=intent_obj.context,
+                    blocking=True,
                 )
-                for e in target_entities
+            ]
+        else:
+            levels = {}
+            for state in match_result.states:
+                level = state.attributes.get(
+                    MediaPlayerEntityStateAttribute.MEDIA_VOLUME_LEVEL
+                )
+                if level is None:
+                    raise intent.IntentHandleError(
+                        f"Unknown volume for {state.entity_id}"
+                    )
+                levels[state.entity_id] = max(0.0, min(1.0, level + volume_step))
+            calls = [
+                hass.services.async_call(
+                    DOMAIN,
+                    MediaPlayerService.VOLUME_SET,
+                    {MediaPlayerServiceArgument.VOLUME_LEVEL: level},
+                    target={TargetKey.ENTITY_ID: entity_id},
+                    context=intent_obj.context,
+                    blocking=True,
+                )
+                for entity_id, level in levels.items()
             ]
 
         try:
-            await asyncio.gather(*coros)
+            await asyncio.gather(*calls)
         except HomeAssistantError as err:
             _LOGGER.error("Error setting relative volume: %s", err)
             raise intent.IntentHandleError(
