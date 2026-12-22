@@ -599,6 +599,27 @@ async def test_llm_api_object_requires_admin_authorized(
     assert chat_log.llm_api.api is api
 
 
+async def test_cached_admin_api_after_access_revoked(
+    hass: HomeAssistant,
+    mock_conversation_input: ConversationInput,
+    hass_admin_user: MockUser,
+) -> None:
+    """A cached API must not expose admin tools after a role change."""
+    api = AdminAPI(hass=hass, id="admin-api", name="Admin", requires_admin=True)
+    context = mock_conversation_input.as_llm_context("test")
+    context.context = Context(user_id=hass_admin_user.id)
+
+    with (
+        chat_session.async_get_chat_session(hass, context=None) as session,
+        async_get_chat_log(hass, session, mock_conversation_input) as chat_log,
+    ):
+        await chat_log.async_provide_llm_data(context, user_llm_hass_api=api)
+        await hass.auth.async_update_user(hass_admin_user, group_ids=[])
+        with pytest.raises(Unauthorized):
+            await chat_log.async_provide_llm_data(context, user_llm_hass_api=api)
+        assert chat_log.llm_api is None
+
+
 async def test_multiple_llm_apis(
     hass: HomeAssistant,
     mock_conversation_input: ConversationInput,
