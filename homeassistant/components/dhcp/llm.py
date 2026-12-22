@@ -11,7 +11,6 @@ from homeassistant.helpers import config_validation as cv, device_registry as dr
 from homeassistant.helpers.llm import (
     LLM_API_HOME_ASSISTANT,
     LLMContext,
-    Tool,
     ToolAnnotations,
     ToolInput,
     ToolResult,
@@ -30,7 +29,7 @@ def _ip_address_order(ip_address: str) -> tuple[int, int]:
     return (made_ip_address.version, int(made_ip_address))
 
 
-class GetDiscoveredDevicesTool(Tool):
+class GetDiscoveredDevicesTool(llm_discovery.NetworkDiscoveryTool):
     """LLM Tool to list the devices discovered on the network."""
 
     name = "dhcp__get_discovered_devices"
@@ -75,11 +74,23 @@ class GetDiscoveredDevicesTool(Tool):
     ) -> ToolResult:
         """Return the discovered devices."""
         args = self.parameters(tool_input.tool_args)
+        devices = self.async_discover(hass)
+        if args["unknown_only"]:
+            devices = [
+                device
+                for device in devices
+                if not (device.get("devices") or device.get("config_entries"))
+            ]
+        return ToolResult(data={"devices": list[JsonValueType](devices)})
+
+    @override
+    def async_discover(self, hass: HomeAssistant) -> list[JsonObjectType]:
+        """List cached DHCP records."""
         dhcp_data = hass.data[DATA_DHCP]
         device_registry = dr.async_get(hass)
         setup_states = llm_discovery.SetupStates(hass, DOMAIN)
 
-        devices: list[JsonValueType] = []
+        devices: list[JsonObjectType] = []
         for mac_address, data in sorted(
             dhcp_data.address_data.items(),
             key=lambda item: _ip_address_order(item[1][IP_ADDRESS]),
@@ -107,13 +118,8 @@ class GetDiscoveredDevicesTool(Tool):
             device.update(
                 setup_states.get(mac_address, [data[IP_ADDRESS], data[HOSTNAME]])
             )
-            if args["unknown_only"] and (
-                "devices" in device or "config_entries" in device
-            ):
-                continue
             devices.append(device)
-
-        return ToolResult(data={"devices": devices})
+        return devices
 
 
 @callback

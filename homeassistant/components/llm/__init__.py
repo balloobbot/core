@@ -23,7 +23,7 @@ from homeassistant.helpers.typing import ConfigType
 from homeassistant.loader import async_get_issue_integration
 from homeassistant.util.hass_dict import HassKey
 
-from . import flow
+from . import discovery, flow
 from .const import DOMAIN
 from .websocket_api import async_setup as async_setup_ws_api
 
@@ -189,6 +189,13 @@ class HomeAssistantAPI(API):
     async def async_get_api_instance(self, llm_context: LLMContext) -> APIInstance:
         """Return the instance of the API."""
         llm_tools = await async_get_tools(self.hass, llm_context, self.id)
+        sources = [
+            tool
+            for tool in llm_tools.tools
+            if isinstance(tool, discovery.NetworkDiscoveryTool)
+        ]
+        if sources:
+            llm_tools.tools.append(discovery.SearchNetworkDevicesTool(sources))
         return APIInstance(
             api=self,
             api_prompt=llm_tools.prompt or "",

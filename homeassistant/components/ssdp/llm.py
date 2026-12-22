@@ -9,7 +9,6 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.llm import (
     LLM_API_HOME_ASSISTANT,
     LLMContext,
-    Tool,
     ToolAnnotations,
     ToolInput,
     ToolResult,
@@ -78,7 +77,7 @@ def _format_device(
     return result
 
 
-class GetDiscoveredDevicesTool(Tool):
+class GetDiscoveredDevicesTool(llm_discovery.NetworkDiscoveryTool):
     """LLM Tool to list the devices discovered with SSDP."""
 
     name = "ssdp__get_discovered_devices"
@@ -120,33 +119,32 @@ class GetDiscoveredDevicesTool(Tool):
         """Return the discovered devices."""
         args = self.parameters(tool_input.tool_args)
         udn: str | None = args.get("udn")
+        devices = self.async_discover(hass, udn)
+        if udn is not None and not devices:
+            return ToolResult(
+                data={"error": f"No discovered device has the UDN '{udn}'."},
+                error=True,
+            )
+        return ToolResult(data={"devices": list[JsonValueType](devices)})
+
+    @override
+    def async_discover(
+        self, hass: HomeAssistant, udn: str | None = None
+    ) -> list[JsonObjectType]:
+        """List cached UPnP devices."""
         scanner: Scanner = hass.data[DOMAIN][SSDP_SCANNER]
 
         devices: dict[str | None, list[SsdpServiceInfo]] = {}
         for discovery_info in scanner.async_get_discovery_infos():
             devices.setdefault(discovery_info.ssdp_udn, []).append(discovery_info)
-        if udn is not None:
-            if udn not in devices:
-                return ToolResult(
-                    data={"error": f"No discovered device has the UDN '{udn}'."},
-                    error=True,
-                )
-            devices = {udn: devices[udn]}
-
         setup_states = llm_discovery.SetupStates(hass, DOMAIN)
-        return ToolResult(
-            data={
-                "devices": [
-                    _format_device(
-                        device_udn,
-                        discovery_infos,
-                        setup_states,
-                        details=udn is not None,
-                    )
-                    for device_udn, discovery_infos in devices.items()
-                ]
-            }
-        )
+        return [
+            _format_device(
+                device_udn, discovery_infos, setup_states, details=udn is not None
+            )
+            for device_udn, discovery_infos in devices.items()
+            if udn is None or device_udn == udn
+        ]
 
 
 @callback

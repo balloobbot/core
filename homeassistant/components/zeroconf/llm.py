@@ -13,7 +13,6 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.llm import (
     LLM_API_HOME_ASSISTANT,
     LLMContext,
-    Tool,
     ToolAnnotations,
     ToolInput,
     ToolResult,
@@ -43,6 +42,26 @@ async def _async_get_services(
     A service that the cache cannot resolve gets a lookup. The second value
     is the count of the services that did not answer.
     """
+    services, lookups = _cached_services(hass, service_types, name)
+    if not lookups:
+        return services, 0
+
+    zeroconf = hass.data[DATA_INSTANCE].zeroconf
+    resolved = await asyncio.gather(
+        *(service.async_request(zeroconf, _LOOKUP_TIMEOUT) for service in lookups)
+    )
+    services.extend(
+        service
+        for service, is_resolved in zip(lookups, resolved, strict=True)
+        if is_resolved
+    )
+    return services, resolved.count(False)
+
+
+def _cached_services(
+    hass: HomeAssistant, service_types: list[str], name: str | None
+) -> tuple[list[AsyncServiceInfo], list[AsyncServiceInfo]]:
+    """Split cached services into resolved and incomplete records."""
     zeroconf = hass.data[DATA_INSTANCE].zeroconf
     now = current_time_millis()
     services: list[AsyncServiceInfo] = []
@@ -65,18 +84,7 @@ async def _async_get_services(
                 services.append(service)
             else:
                 lookups.append(service)
-    if not lookups:
-        return services, 0
-
-    resolved = await asyncio.gather(
-        *(service.async_request(zeroconf, _LOOKUP_TIMEOUT) for service in lookups)
-    )
-    services.extend(
-        service
-        for service, is_resolved in zip(lookups, resolved, strict=True)
-        if is_resolved
-    )
-    return services, resolved.count(False)
+    return services, lookups
 
 
 def _instance_name(service: AsyncServiceInfo) -> str:
@@ -123,7 +131,7 @@ def _format_service(
     return result
 
 
-class GetDiscoveredServicesTool(Tool):
+class GetDiscoveredServicesTool(llm_discovery.NetworkDiscoveryTool):
     """LLM Tool to list the services discovered with zeroconf."""
 
     name = "zeroconf__get_discovered_services"
@@ -213,6 +221,25 @@ class GetDiscoveredServicesTool(Tool):
         if unresolved:
             result["unresolved_services"] = unresolved
         return ToolResult(data=result)
+
+    @override
+    def async_discover(self, hass: HomeAssistant) -> list[JsonObjectType]:
+        """Include advertised names even if their address records have expired."""
+        discovery = hass.data[DATA_DISCOVERY]
+        services, lookups = _cached_services(hass, list(discovery.zeroconf_types), None)
+        setup_states = llm_discovery.SetupStates(hass, DOMAIN)
+        records: list[JsonObjectType] = []
+        for service in sorted(
+            services + lookups, key=lambda service: (service.type, service.name)
+        ):
+            record = _format_service(discovery, service, setup_states, details=False)
+            if service.server:
+                record["hostname"] = service.server
+            props = service.decoded_properties
+            if model := props.get("model") or props.get("md"):
+                record["model"] = model
+            records.append(record)
+        return records
 
 
 @callback

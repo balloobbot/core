@@ -2,6 +2,7 @@
 
 from types import MappingProxyType
 from typing import Any
+from unittest.mock import Mock
 
 from pytest_homeassistant.common import (
     MockConfigEntry,
@@ -19,6 +20,7 @@ from homeassistant.config_entries import (
     ConfigFlowResult,
 )
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import llm
 from homeassistant.helpers.discovery_flow import DiscoveryKey
 
 TEST_DOMAIN = "test"
@@ -126,3 +128,64 @@ async def test_setup_states_hosts(hass: HomeAssistant) -> None:
         "config_entries": [f"{TEST_DOMAIN}:1003"]
     }
     assert states.get("other", ["192.168.1.7", "1234", ""]) == {}
+
+
+async def test_search_network_devices(hass: HomeAssistant) -> None:
+    """A shared IP address does not imply that two records refer to the same device."""
+    dhcp = Mock(spec=llm_discovery.NetworkDiscoveryTool, integration="dhcp")
+    dhcp.async_discover.return_value = [
+        {"hostname": "lamp", "ip_address": "192.168.1.2", "devices": ["Kitchen light"]},
+        {"hostname": "plug", "ip_address": "192.168.1.3"},
+    ]
+    ssdp = Mock(spec=llm_discovery.NetworkDiscoveryTool, integration="ssdp")
+    ssdp.async_discover.return_value = [
+        {"name": "Kitchen TV", "location": "http://192.168.1.2/description.xml"}
+    ]
+    tool = llm_discovery.SearchNetworkDevicesTool([dhcp, ssdp])
+    context = llm.LLMContext(
+        platform="test",
+        context=None,
+        language="*",
+        assistant="conversation",
+        device_id=None,
+    )
+    result = await tool.async_call(
+        hass, llm.ToolInput(tool.name, {"query": "kitchen"}), context
+    )
+    assert result.data == {
+        "sources": ["dhcp", "ssdp"],
+        "total": 2,
+        "matches": [
+            {
+                "source": "dhcp",
+                "hostname": "lamp",
+                "ip_address": "192.168.1.2",
+                "devices": ["Kitchen light"],
+            },
+            {
+                "source": "ssdp",
+                "name": "Kitchen TV",
+                "location": "http://192.168.1.2/description.xml",
+            },
+        ],
+    }
+    result = await tool.async_call(
+        hass,
+        llm.ToolInput(tool.name, {"query": "192.168.1.2", "unknown_only": True}),
+        context,
+    )
+    assert result.data["total"] == 1
+    assert result.data["matches"][0]["source"] == "ssdp"
+
+    dhcp.async_discover.return_value = [
+        {"hostname": f"device-{index}"} for index in range(20)
+    ]
+    result = await tool.async_call(hass, llm.ToolInput(tool.name, {}), context)
+    assert result.data["total"] == 21
+    assert len(result.data["matches"]) == 20
+    assert result.data["next_offset"] == 20
+    result = await tool.async_call(
+        hass, llm.ToolInput(tool.name, {"offset": 20}), context
+    )
+    assert [record["source"] for record in result.data["matches"]] == ["ssdp"]
+    assert "next_offset" not in result.data

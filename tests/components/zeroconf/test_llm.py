@@ -309,3 +309,28 @@ async def test_get_discovered_services_error(
     result = await _call(llm_api, **tool_args)
     assert result.error
     assert result.data == {"error": error}
+
+
+async def test_search_network_devices(
+    hass: HomeAssistant, llm_api: llm.APIInstance
+) -> None:
+    """The combined search can find a name even when its address has expired."""
+    instance = await async_get_async_instance(hass)
+    instance.zeroconf.cache.async_add_records(
+        _records(FAKE_TYPE, "Quiet", address=None)
+    )
+    with patch.object(AsyncServiceInfo, "async_request") as request:
+        result = await llm_api.async_call_tool(
+            llm.ToolInput("llm__search_network_devices", {"query": "qui"})
+        )
+    request.assert_not_called()
+    assert result.data["sources"] == ["zeroconf"]
+    assert result.data["total"] == 1
+    assert result.data["matches"][0]["source"] == "zeroconf"
+    assert result.data["matches"][0]["name"] == "Quiet"
+    assert "ip_address" not in result.data["matches"][0]
+
+    result = await llm_api.async_call_tool(
+        llm.ToolInput("llm__search_network_devices", {"query": "ONE"})
+    )
+    assert [record["name"] for record in result.data["matches"]] == ["foo"]
