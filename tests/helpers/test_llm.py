@@ -285,6 +285,30 @@ async def test_get_api_requires_admin(
         await llm.async_get_api(hass, ["user-api", admin_api], read_only_context)
 
 
+@pytest.mark.parametrize(
+    "api_id",
+    [
+        llm.LLM_API_HOME_ASSISTANT,
+        [llm.LLM_API_ASSIST, llm.LLM_API_HOME_ASSISTANT],
+    ],
+)
+async def test_tool_call_after_admin_access_revoked(
+    hass: HomeAssistant,
+    hass_admin_user: MockUser,
+    llm_context: llm.LLMContext,
+    api_id: str | list[str],
+) -> None:
+    """An open conversation cannot keep admin access after a user loses it."""
+    llm_context.context = Context(user_id=hass_admin_user.id)
+    instance = await llm.async_get_api(hass, api_id, llm_context)
+    tool_input = llm.ToolInput("llm__GetDateTime", {})
+    assert not (await instance.async_call_tool(tool_input)).error
+
+    await hass.auth.async_update_user(hass_admin_user, group_ids=[])
+    with pytest.raises(Unauthorized):
+        await instance.async_call_tool(tool_input)
+
+
 async def test_call_tool_no_existing(
     hass: HomeAssistant, llm_context: llm.LLMContext
 ) -> None:
