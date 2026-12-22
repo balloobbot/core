@@ -450,6 +450,32 @@ class Scanner:
             ssdp_device, headers, info_desc
         )
 
+    @core_callback
+    def async_get_discovery_infos(self) -> list[_SsdpServiceInfo]:
+        """Return the discovery_infos of all devices, with the matching domains.
+
+        Only the descriptions in the cache are used, so the call sends nothing
+        on the network.
+        """
+        if TYPE_CHECKING:
+            assert self._description_cache is not None
+        cache = self._description_cache
+        discovery_infos: list[_SsdpServiceInfo] = []
+        for ssdp_device in self._ssdp_devices:
+            for headers in ssdp_device.all_combined_headers.values():
+                _, info_desc = cache.peek_description_dict(headers["location"])
+                info_desc = info_desc or {}
+                discovery_info = discovery_info_from_headers_and_description(
+                    ssdp_device, headers, info_desc
+                )
+                discovery_info.x_homeassistant_matching_domains = (
+                    self.integration_matchers.async_matching_domains(
+                        CaseInsensitiveDict(headers.as_dict(), **info_desc)
+                    )
+                )
+                discovery_infos.append(discovery_info)
+        return discovery_infos
+
     async def async_get_discovery_info_by_udn_st(
         self, udn: str, st: str
     ) -> _SsdpServiceInfo | None:

@@ -112,6 +112,46 @@ def async_index_integration_matchers(
     )
 
 
+@callback
+def async_matching_domains(
+    hass: HomeAssistant, matchers: DhcpMatchers, mac_address: str, hostname: str
+) -> set[str]:
+    """Return the domains of the integrations that match a device.
+
+    The MAC address has no colons, and the hostname is in lowercase.
+    """
+    matched_domains: set[str] = set()
+    registered_devices_domains = matchers.registered_devices_domains
+
+    dev_reg = dr.async_get(hass)
+    # Several config entries can each own a device for the same MAC, so check every
+    # matching device, not just the first, or a shared-MAC integration is dropped.
+    for device in dev_reg.async_get_devices(
+        connections={(CONNECTION_NETWORK_MAC, mac_address)}
+    ):
+        if (
+            entry := hass.config_entries.async_get_entry(device.config_entry_id)
+        ) and entry.domain in registered_devices_domains:
+            matched_domains.add(entry.domain)
+
+    oui = mac_address[:6].upper()
+    hostname_first_char = hostname[0] if len(hostname) else ""
+    for matcher in itertools.chain(
+        matchers.no_oui_matchers.get(hostname_first_char, ()),
+        matchers.oui_matchers.get(oui, ()),
+    ):
+        domain = matcher["domain"]
+        if (
+            matcher_hostname := matcher.get(HOSTNAME)
+        ) is not None and not _memorized_fnmatch(hostname, matcher_hostname):
+            continue
+
+        _LOGGER.debug("Matched %s %s against %s", mac_address, hostname, matcher)
+        matched_domains.add(domain)
+
+    return matched_domains
+
+
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Set up the dhcp component."""
     integration_matchers = async_index_integration_matchers(await async_get_dhcp(hass))
@@ -228,41 +268,9 @@ class WatcherBase:
             lowercase_hostname,
         )
 
-        matched_domains: set[str] = set()
-        matchers = self._integration_matchers
-        registered_devices_domains = matchers.registered_devices_domains
-
-        dev_reg = dr.async_get(self.hass)
-        # Several config entries can each own a device for the same MAC, so check every
-        # matching device, not just the first, or a shared-MAC integration is dropped.
-        for device in dev_reg.async_get_devices(
-            connections={(CONNECTION_NETWORK_MAC, formatted_mac)}
-        ):
-            if (
-                entry := self.hass.config_entries.async_get_entry(
-                    device.config_entry_id
-                )
-            ) and entry.domain in registered_devices_domains:
-                matched_domains.add(entry.domain)
-
-        oui = uppercase_mac[:6]
-        lowercase_hostname_first_char = (
-            lowercase_hostname[0] if len(lowercase_hostname) else ""
+        matched_domains = async_matching_domains(
+            self.hass, self._integration_matchers, mac_address, lowercase_hostname
         )
-        for matcher in itertools.chain(
-            matchers.no_oui_matchers.get(lowercase_hostname_first_char, ()),
-            matchers.oui_matchers.get(oui, ()),
-        ):
-            domain = matcher["domain"]
-            if (
-                matcher_hostname := matcher.get(HOSTNAME)
-            ) is not None and not _memorized_fnmatch(
-                lowercase_hostname, matcher_hostname
-            ):
-                continue
-
-            _LOGGER.debug("Matched %s against %s", data, matcher)
-            matched_domains.add(domain)
 
         if self._callbacks:
             address_data = {mac_address: data}
