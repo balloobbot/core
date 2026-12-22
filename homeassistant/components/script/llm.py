@@ -39,7 +39,7 @@ from homeassistant.helpers.validation_errors import humanize_validation_errors
 from homeassistant.util import slugify
 from homeassistant.util.json import JsonObjectType, JsonValueType, json_loads_object
 
-from .const import ATTR_LAST_TRIGGERED, DOMAIN
+from .const import DOMAIN, ScriptEntityStateAttribute
 
 if TYPE_CHECKING:
     from .entity import BaseScriptEntity
@@ -127,7 +127,9 @@ class ListScriptsTool(Tool):
 
         scripts: list[JsonValueType] = []
         for state in states[offset : offset + _LIMIT]:
-            last_triggered = state.attributes.get(ATTR_LAST_TRIGGERED)
+            last_triggered = state.attributes.get(
+                ScriptEntityStateAttribute.LAST_TRIGGERED
+            )
             script: JsonObjectType = {
                 "entity_id": state.entity_id,
                 "name": state.name,
