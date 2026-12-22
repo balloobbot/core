@@ -133,11 +133,11 @@ async def async_get_authorized_api_instance(
     api: API, llm_context: LLMContext
 ) -> APIInstance:
     """Get an API instance, requiring an admin user if the API requires it."""
-    await _async_check_api_access(api, llm_context)
+    await async_check_api_access(api, llm_context)
     return await api.async_get_api_instance(llm_context)
 
 
-async def _async_check_api_access(api: API, llm_context: LLMContext) -> None:
+async def async_check_api_access(api: API, llm_context: LLMContext) -> None:
     """Check the current permissions of the user who requested the API."""
     if api.requires_admin and (
         not llm_context.context
@@ -271,7 +271,7 @@ class APIInstance:
             async_conversation_trace_append,
         )
 
-        await _async_check_api_access(self.api, self.llm_context)
+        await async_check_api_access(self.api, self.llm_context)
 
         async_conversation_trace_append(
             ConversationTraceEventType.TOOL_CALL,
