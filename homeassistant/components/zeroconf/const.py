@@ -12,6 +12,9 @@ DOMAIN = "zeroconf"
 
 ZEROCONF_TYPE = "_home-assistant._tcp.local."
 
+CLASS_IN = 1
+TYPE_PTR = 12
+
 REQUEST_TIMEOUT = 10000  # 10 seconds
 
 DATA_INSTANCE: HassKey[HaAsyncZeroconf] = HassKey(DOMAIN)

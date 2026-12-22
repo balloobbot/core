@@ -15,13 +15,11 @@ from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.json import json_bytes
 
-from .const import DATA_DISCOVERY, DATA_INSTANCE, REQUEST_TIMEOUT
+from .const import CLASS_IN, DATA_DISCOVERY, DATA_INSTANCE, REQUEST_TIMEOUT, TYPE_PTR
 from .discovery import ZeroconfDiscovery
 from .models import HaAsyncZeroconf
 
 _LOGGER = logging.getLogger(__name__)
-CLASS_IN = 1
-TYPE_PTR = 12
 
 
 @callback
