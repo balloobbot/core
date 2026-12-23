@@ -1,11 +1,13 @@
 """Tests for the zeroconf LLM tools."""
 
-from unittest.mock import patch
+import asyncio
+from collections.abc import Generator
+from unittest.mock import MagicMock, patch
 
 import pytest
 from pytest_homeassistant.common import MockUser
 from zeroconf import ServiceInfo, Zeroconf
-from zeroconf.asyncio import AsyncServiceInfo
+from zeroconf.asyncio import AsyncServiceInfo, AsyncZeroconfServiceTypes
 
 from homeassistant.components.zeroconf import DOMAIN, async_get_async_instance
 from homeassistant.components.zeroconf.llm import async_get_tools
@@ -14,10 +16,20 @@ from homeassistant.generated import zeroconf as zc_gen
 from homeassistant.helpers import llm
 from homeassistant.setup import async_setup_component
 
-pytestmark = pytest.mark.usefixtures("mock_async_zeroconf")
+pytestmark = pytest.mark.usefixtures("mock_async_zeroconf", "browser")
 
 SERVICE_TYPE = "_fakeservice._tcp.local."
 TOOL_NAME = "zeroconf__get_discovered_services"
+
+
+@pytest.fixture
+def browser() -> Generator[MagicMock]:
+    """Simulate temporary browsers without waiting for network replies."""
+    with (
+        patch("homeassistant.components.zeroconf.llm.AsyncServiceBrowser") as browser,
+        patch("homeassistant.components.zeroconf.llm._BROWSE_SECONDS", 0),
+    ):
+        yield browser
 
 
 @pytest.fixture
@@ -44,7 +56,7 @@ async def test_tools(hass: HomeAssistant, llm_api: llm.APIInstance) -> None:
 
 
 async def test_cached_services(hass: HomeAssistant, llm_api: llm.APIInstance) -> None:
-    """Return monitored services with their decoded TXT records."""
+    """Include cached services even when type enumeration gets no replies."""
     instance = await async_get_async_instance(hass)
     service = ServiceInfo(
         SERVICE_TYPE,
@@ -54,7 +66,13 @@ async def test_cached_services(hass: HomeAssistant, llm_api: llm.APIInstance) ->
         port=1234,
         properties={"model": "test"},
     )
-    other = ServiceInfo("_other._tcp.local.", "Other._other._tcp.local.")
+    other = ServiceInfo(
+        "_other._tcp.local.",
+        "Other._other._tcp.local.",
+        server="other.local.",
+        addresses=["192.0.2.3"],
+        port=3456,
+    )
     instance.zeroconf.cache.async_add_records(
         [
             service.dns_pointer(),
@@ -62,6 +80,9 @@ async def test_cached_services(hass: HomeAssistant, llm_api: llm.APIInstance) ->
             service.dns_text(),
             *service.dns_addresses(),
             other.dns_pointer(),
+            other.dns_service(),
+            other.dns_text(),
+            *other.dns_addresses(),
         ]
     )
     with patch.object(AsyncServiceInfo, "async_request") as request:
@@ -75,9 +96,87 @@ async def test_cached_services(hass: HomeAssistant, llm_api: llm.APIInstance) ->
                 "port": 1234,
                 "ip_address": "192.0.2.1",
                 "properties": {"model": "test"},
+            },
+            {
+                "name": "Other",
+                "type": "_other._tcp.local.",
+                "port": 3456,
+                "ip_address": "192.0.2.3",
+                "properties": {},
+            },
+        ]
+    }
+
+
+async def test_advertised_service_types(
+    hass: HomeAssistant, llm_api: llm.APIInstance, browser: MagicMock
+) -> None:
+    """Browse unmonitored types advertised during the scan."""
+    instance = await async_get_async_instance(hass)
+    service = ServiceInfo(
+        "_custom._udp.local.",
+        "Meter._custom._udp.local.",
+        server="meter.local.",
+        addresses=["192.0.2.4"],
+        port=4567,
+        properties={"model": "custom"},
+    )
+
+    def start_browser(
+        zeroconf: Zeroconf,
+        types: str | list[str],
+        *,
+        listener: AsyncZeroconfServiceTypes,
+    ) -> MagicMock:
+        assert zeroconf is instance.zeroconf
+        if isinstance(types, str):
+            assert types == "_services._dns-sd._udp.local."
+            for name in (
+                SERVICE_TYPE,
+                service.type,
+                service.type.upper(),
+                "_bad!._tcp.local.",
+                "_._tcp.local.",
+            ):
+                listener.add_service(zeroconf, types, name)
+        else:
+            assert types == [service.type]
+            zeroconf.cache.async_add_records(
+                [
+                    service.dns_pointer(),
+                    service.dns_service(),
+                    service.dns_text(),
+                    *service.dns_addresses(),
+                ]
+            )
+        return browser.return_value
+
+    browser.side_effect = start_browser
+    result = await llm_api.async_call_tool(llm.ToolInput(TOOL_NAME, {}))
+    assert browser.return_value.__aexit__.await_count == 2
+    assert result.data == {
+        "services": [
+            {
+                "name": "Meter",
+                "type": service.type,
+                "port": service.port,
+                "ip_address": "192.0.2.4",
+                "properties": {"model": "custom"},
             }
         ]
     }
+
+
+async def test_cancel_scan(llm_api: llm.APIInstance, browser: MagicMock) -> None:
+    """Cancelling a scan must also stop the temporary browser."""
+    started = asyncio.Event()
+    browser.return_value.__aenter__.side_effect = started.set
+    task = asyncio.create_task(llm_api.async_call_tool(llm.ToolInput(TOOL_NAME, {})))
+    await started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    browser.return_value.__aexit__.assert_awaited_once()
 
 
 async def test_resolve_services(hass: HomeAssistant, llm_api: llm.APIInstance) -> None:

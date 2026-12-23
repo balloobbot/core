@@ -1,6 +1,6 @@
 """Zeroconf discovery for Home Assistant."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 import contextlib
 from fnmatch import translate
 from functools import lru_cache, partial
@@ -207,12 +207,13 @@ class ZeroconfDiscovery:
     @callback
     def async_get_services_from_cache(
         self,
+        service_types: Iterable[str],
     ) -> tuple[list[AsyncServiceInfo], list[AsyncServiceInfo]]:
         """Return resolved services and services that still need a lookup."""
         resolved: list[AsyncServiceInfo] = []
         pending: list[AsyncServiceInfo] = []
         now = current_time_millis()
-        for service_type in self.zeroconf_types:
+        for service_type in service_types:
             for record in cast(
                 list[DNSPointer],
                 self.zeroconf.cache.async_all_by_details(

@@ -83,7 +83,9 @@ class _DiscoverySubscription:
 
     async def _async_update_from_cache(self) -> None:
         """Load the records from the cache."""
-        resolved, pending = self.discovery.async_get_services_from_cache()
+        resolved, pending = self.discovery.async_get_services_from_cache(
+            self.discovery.zeroconf_types
+        )
         for info in resolved:
             self._async_on_update(info)
 
