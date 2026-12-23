@@ -44,7 +44,7 @@ async def test_tools(hass: HomeAssistant, llm_api: llm.APIInstance) -> None:
 
 
 async def test_cached_services(hass: HomeAssistant, llm_api: llm.APIInstance) -> None:
-    """Return only monitored services and omit TXT records."""
+    """Return monitored services with their decoded TXT records."""
     instance = await async_get_async_instance(hass)
     service = ServiceInfo(
         SERVICE_TYPE,
@@ -74,6 +74,7 @@ async def test_cached_services(hass: HomeAssistant, llm_api: llm.APIInstance) ->
                 "type": SERVICE_TYPE,
                 "port": 1234,
                 "ip_address": "192.0.2.1",
+                "properties": {"model": "test"},
             }
         ]
     }
@@ -112,6 +113,7 @@ async def test_resolve_services(hass: HomeAssistant, llm_api: llm.APIInstance) -
                 "type": SERVICE_TYPE,
                 "port": 5678,
                 "ip_address": "192.0.2.2",
+                "properties": {},
             }
         ],
         "unresolved_services": 1,

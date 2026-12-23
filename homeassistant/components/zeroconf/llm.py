@@ -28,7 +28,8 @@ class GetDiscoveredServicesTool(Tool):
     title = "Get discovered Zeroconf services"
     description = (
         "List local network services discovered by Home Assistant via Zeroconf "
-        "(mDNS). Returns the name, service type, port and available IP address. "
+        "(mDNS). Returns the name, service type, port, available IP address "
+        "and TXT records as properties. "
         "Only service types monitored by Home Assistant are included. "
         "Lookups can take up to three seconds. The unresolved_services count "
         "shows how many services did not respond and were omitted."
@@ -66,6 +67,7 @@ class GetDiscoveredServicesTool(Tool):
                 "name": service.name.removesuffix(f".{service.type}"),
                 "type": service.type,
                 "port": service.port,
+                "properties": dict[str, JsonValueType](service.decoded_properties),
             }
             if info := info_from_service(service):
                 item["ip_address"] = str(info.ip_address)
