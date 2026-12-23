@@ -3,23 +3,18 @@
 import asyncio
 from collections.abc import Callable
 from functools import partial
-from itertools import chain
-import logging
-from typing import Any, cast
+from typing import Any
 
 import probatio
-from zeroconf import BadTypeInNameException, DNSPointer, Zeroconf, current_time_millis
 from zeroconf.asyncio import AsyncServiceInfo, IPVersion
 
 from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.json import json_bytes
 
-from .const import CLASS_IN, DATA_DISCOVERY, DATA_INSTANCE, REQUEST_TIMEOUT, TYPE_PTR
+from .const import DATA_DISCOVERY, DATA_INSTANCE, REQUEST_TIMEOUT
 from .discovery import ZeroconfDiscovery
 from .models import HaAsyncZeroconf
-
-_LOGGER = logging.getLogger(__name__)
 
 
 @callback
@@ -88,40 +83,20 @@ class _DiscoverySubscription:
 
     async def _async_update_from_cache(self) -> None:
         """Load the records from the cache."""
-        tasks: list[asyncio.Task[None]] = []
-        now = current_time_millis()
-        for record in self._async_get_ptr_records(self.aiozc.zeroconf):
-            try:
-                info = AsyncServiceInfo(record.name, record.alias)
-            except BadTypeInNameException as ex:
-                _LOGGER.debug(
-                    "Ignoring record with bad type in name: %s: %s", record.alias, ex
-                )
-                continue
-            if info.load_from_cache(self.aiozc.zeroconf, now):
-                self._async_on_update(info)
-            else:
-                tasks.append(
+        resolved, pending = self.discovery.async_get_services_from_cache()
+        for info in resolved:
+            self._async_on_update(info)
+
+        if pending:
+            await asyncio.gather(
+                *(
                     self.hass.async_create_background_task(
                         self._async_handle_service(info),
-                        f"zeroconf resolve {record.alias}",
-                    ),
+                        f"zeroconf resolve {info.name}",
+                    )
+                    for info in pending
                 )
-
-        if tasks:
-            await asyncio.gather(*tasks)
-
-    def _async_get_ptr_records(self, zc: Zeroconf) -> list[DNSPointer]:
-        """Return all PTR records for the HAP type."""
-        return cast(
-            list[DNSPointer],
-            list(
-                chain.from_iterable(
-                    zc.cache.async_all_by_details(zc_type, TYPE_PTR, CLASS_IN)
-                    for zc_type in self.discovery.zeroconf_types
-                )
-            ),
-        )
+            )
 
     async def _async_handle_service(self, info: AsyncServiceInfo) -> None:
         """Add a device that became visible via zeroconf."""

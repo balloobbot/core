@@ -1,6 +1,6 @@
 """Zeroconf discovery for Home Assistant."""
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 import contextlib
 from fnmatch import translate
 from functools import lru_cache, partial
@@ -9,7 +9,13 @@ import logging
 import re
 from typing import TYPE_CHECKING, Any, Final, cast
 
-from zeroconf import BadTypeInNameException, IPVersion, ServiceStateChange
+from zeroconf import (
+    BadTypeInNameException,
+    DNSPointer,
+    IPVersion,
+    ServiceStateChange,
+    current_time_millis,
+)
 from zeroconf.asyncio import AsyncServiceBrowser, AsyncServiceInfo
 
 from homeassistant import config_entries
@@ -27,6 +33,9 @@ from .const import DOMAIN, REQUEST_TIMEOUT
 from .models import HaZeroconf
 
 _LOGGER = logging.getLogger(__name__)
+
+CLASS_IN = 1
+TYPE_PTR = 12
 
 ZEROCONF_TYPE = "_home-assistant._tcp.local."
 HOMEKIT_TYPES = [
@@ -196,6 +205,36 @@ class ZeroconfDiscovery:
             self._local_ips = set(self._local_service_info.ip_addresses)
 
     @callback
+    def async_get_services_from_cache(
+        self,
+    ) -> tuple[list[AsyncServiceInfo], list[AsyncServiceInfo]]:
+        """Return resolved services and services that still need a lookup."""
+        resolved: list[AsyncServiceInfo] = []
+        pending: list[AsyncServiceInfo] = []
+        now = current_time_millis()
+        for service_type in self.zeroconf_types:
+            for record in cast(
+                list[DNSPointer],
+                self.zeroconf.cache.async_all_by_details(
+                    service_type, TYPE_PTR, CLASS_IN
+                ),
+            ):
+                try:
+                    info = AsyncServiceInfo(record.name, record.alias)
+                except BadTypeInNameException as ex:
+                    _LOGGER.debug(
+                        "Ignoring record with bad type in name: %s: %s",
+                        record.alias,
+                        ex,
+                    )
+                    continue
+                if info.load_from_cache(self.zeroconf, now):
+                    resolved.append(info)
+                else:
+                    pending.append(info)
+        return resolved, pending
+
+    @callback
     def async_register_service_update_listener(
         self,
         listener: Callable[[AsyncServiceInfo], None],
@@ -358,18 +397,8 @@ class ZeroconfDiscovery:
             key=(info.type, info.name),
             version=1,
         )
-        for domain, context in self.async_matching_domains(
-            service_type, info.name, props
-        ):
-            discovery_flow.async_create_flow(
-                self.hass, domain, context, info, discovery_key=discovery_key
-            )
-
-    def async_matching_domains(
-        self, service_type: str, name: str, props: dict[str, str | None]
-    ) -> Iterator[tuple[str, config_entries.ConfigFlowContext]]:
-        """Yield matching integrations and the context for their discovery flows."""
         domain = None
+
         # If we can handle it as a HomeKit discovery, we do that here.
         if service_type in HOMEKIT_TYPES and (
             homekit_discovery := async_get_homekit_discovery(
@@ -377,7 +406,13 @@ class ZeroconfDiscovery:
             )
         ):
             domain = homekit_discovery.domain
-            yield domain, {"source": config_entries.SOURCE_HOMEKIT}
+            discovery_flow.async_create_flow(
+                self.hass,
+                homekit_discovery.domain,
+                {"source": config_entries.SOURCE_HOMEKIT},
+                info,
+                discovery_key=discovery_key,
+            )
             # Continue on here as homekit_controller
             # still needs to get updates on devices
             # so it can see when the 'c#' field is updated.
@@ -395,11 +430,15 @@ class ZeroconfDiscovery:
                 # discover it, we can stop here.
                 return
 
-        # Some HomeKit types have no Zeroconf matchers.
-        for matcher in self.zeroconf_types.get(service_type, ()):
+        if not (matchers := self.zeroconf_types.get(service_type)):
+            return
+
+        # Not all homekit types are currently used for discovery
+        # so not all service type exist in zeroconf_types
+        for matcher in matchers:
             if len(matcher) > 1:
                 if ATTR_NAME in matcher and not _memorized_fnmatch(
-                    name.lower(), matcher[ATTR_NAME]
+                    info.name.lower(), matcher[ATTR_NAME]
                 ):
                     continue
                 if ATTR_PROPERTIES in matcher and not _match_against_props(
@@ -407,6 +446,7 @@ class ZeroconfDiscovery:
                 ):
                     continue
 
+            matcher_domain = matcher[ATTR_DOMAIN]
             # Create a type annotated regular dict since this is a hot path and creating
             # a regular dict is slightly cheaper than calling ConfigFlowContext
             context: config_entries.ConfigFlowContext = {
@@ -417,7 +457,13 @@ class ZeroconfDiscovery:
                 # this device.
                 context["alternative_domain"] = domain
 
-            yield matcher[ATTR_DOMAIN], context
+            discovery_flow.async_create_flow(
+                self.hass,
+                matcher_domain,
+                context,
+                info,
+                discovery_key=discovery_key,
+            )
 
     @callback
     def _async_check_instance_id_conflict(
