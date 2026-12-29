@@ -35,7 +35,7 @@ def token_store(hass: HomeAssistant, user_id: str) -> Store[_TokenStoreT]:
     The key is the user id (the config entry's unique id), rather than the entry id, as
     the config flow saves its tokens before the entry exists.
     """
-    return Store(hass, STORAGE_VER, f"{DOMAIN}.{user_id}", private=True)
+    return Store(hass, STORAGE_VER, f"{DOMAIN}.{user_id}", private=True, owner=DOMAIN)
 
 
 class TokenManager(AbstractTokenManager, AbstractSessionManager):

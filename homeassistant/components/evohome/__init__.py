@@ -90,7 +90,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         ir.async_delete_issue(hass, DOMAIN, issue_id)
 
     # Remove the token cache that was shared by every account (drop this in 2027.7.0)
-    await Store(hass, STORAGE_VER, DOMAIN).async_remove()
+    await Store(hass, STORAGE_VER, DOMAIN, owner=DOMAIN).async_remove()
 
     async_setup_services(hass)
 
