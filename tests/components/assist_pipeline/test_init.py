@@ -982,7 +982,7 @@ async def test_pipeline_from_audio_stream_vad_sensitivity(
         for event in events
         if event.type == assist_pipeline.PipelineEventType.STT_START
     )
-    assert stt_start.data["metadata"]["vad_sensitivity"] == expected_vad_sensitivity
+    assert "vad_sensitivity" not in stt_start.data["metadata"]
 
 
 @pytest.mark.usefixtures("init_components")

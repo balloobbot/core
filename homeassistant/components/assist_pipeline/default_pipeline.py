@@ -372,12 +372,15 @@ class _DefaultPipelineProcessor:
             self.host.audio_settings.vad_sensitivity if provider_vad else None
         )
 
+        metadata_dict = asdict(metadata)
+        metadata_dict.pop("vad_sensitivity")
+
         self.host.process_event(
             PipelineEvent(
                 PipelineEventType.STT_START,
                 {
                     "engine": engine,
-                    "metadata": asdict(metadata),
+                    "metadata": metadata_dict,
                     "audio_processing": asdict(audio_processing),
                 },
             )

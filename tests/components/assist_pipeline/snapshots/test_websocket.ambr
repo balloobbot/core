@@ -31,7 +31,6 @@
       'format': 'wav',
       'language': 'en-US',
       'sample_rate': 16000,
-      'vad_sensitivity': None,
     }),
   })
 # ---
@@ -131,7 +130,6 @@
       'format': 'wav',
       'language': 'en-US',
       'sample_rate': 16000,
-      'vad_sensitivity': None,
     }),
   })
 # ---
@@ -243,7 +241,6 @@
       'format': 'wav',
       'language': 'en-US',
       'sample_rate': 16000,
-      'vad_sensitivity': None,
     }),
   })
 # ---
@@ -365,7 +362,6 @@
       'format': 'wav',
       'language': 'en-US',
       'sample_rate': 16000,
-      'vad_sensitivity': None,
     }),
   })
 # ---
@@ -498,7 +494,6 @@
       'format': 'wav',
       'language': 'en-US',
       'sample_rate': 16000,
-      'vad_sensitivity': None,
     }),
   })
 # ---
@@ -531,7 +526,6 @@
       'format': 'wav',
       'language': 'en-US',
       'sample_rate': 16000,
-      'vad_sensitivity': None,
     }),
   })
 # ---
@@ -586,7 +580,6 @@
       'format': 'wav',
       'language': 'en-US',
       'sample_rate': 16000,
-      'vad_sensitivity': None,
     }),
   })
 # ---
@@ -816,7 +809,6 @@
       'format': 'wav',
       'language': 'en-US',
       'sample_rate': 16000,
-      'vad_sensitivity': None,
     }),
   })
 # ---
