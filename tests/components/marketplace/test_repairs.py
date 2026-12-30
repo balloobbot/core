@@ -434,7 +434,6 @@ def _install_twice(marketplace: MarketplaceManager) -> tuple[Any, Any]:
 
 
 async def test_duplicate_installs_create_an_issue(
-    hass: HomeAssistant,
     issue_registry: ir.IssueRegistry,
     marketplace: MarketplaceManager,
 ) -> None:
@@ -671,7 +670,6 @@ async def test_duplicate_install_fix_flow_keeps_the_others_installed_meanwhile(
 async def test_duplicate_install_fix_flow_when_a_step_after_the_files_fails(
     hass: HomeAssistant,
     hass_client: ClientSessionGenerator,
-    issue_registry: ir.IssueRegistry,
     marketplace: MarketplaceManager,
 ) -> None:
     """Test an install that failed after writing its files counts as done.
