@@ -28,6 +28,7 @@ from homeassistant.components.stt import (
     AudioSampleRates,
     SpeechAudioProcessing,
     SpeechMetadata,
+    VadSensitivity,
     async_get_speech_to_text_entity,
 )
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
@@ -348,6 +349,7 @@ async def test_stt_v2_enabled(
         "bit_rate": 16,
         "sample_rate": 16000,
         "channel": 1,
+        "vad_sensitivity": None,
     }
 
     entity = async_get_speech_to_text_entity(hass, ENTITY_ID)
@@ -358,6 +360,31 @@ async def test_stt_v2_enabled(
         requires_external_vad=False,
         prefers_auto_gain_enabled=False,
         prefers_noise_reduction_enabled=False,
+    )
+
+
+@pytest.mark.parametrize("vad_sensitivity", list(VadSensitivity))
+@pytest.mark.usefixtures("setup_stt")
+async def test_stt_v2_vad_sensitivity(
+    hass: HomeAssistant, cloud: MagicMock, vad_sensitivity: VadSensitivity
+) -> None:
+    """Test that the v2 service gets the VAD sensitivity."""
+    cloud.stt_v2.process_stt = AsyncMock(return_value=STTResponse(True, "Lights on"))
+
+    await async_update_preview_feature(hass, DOMAIN, PREVIEW_FEATURE_STT_V2, True)
+
+    entity = async_get_speech_to_text_entity(hass, ENTITY_ID)
+    assert entity
+
+    async def audio_stream() -> AsyncGenerator[bytes]:
+        yield b"Test"
+
+    metadata = _metadata("de-DE")
+    metadata.vad_sensitivity = vad_sensitivity
+    await entity.async_process_audio_stream(metadata, audio_stream())
+
+    assert (
+        cloud.stt_v2.process_stt.call_args.kwargs["vad_sensitivity"] == vad_sensitivity
     )
 
 

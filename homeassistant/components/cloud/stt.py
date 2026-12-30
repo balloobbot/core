@@ -197,6 +197,7 @@ class CloudProviderEntity(SpeechToTextEntity):
             bit_rate=metadata.bit_rate.value,
             sample_rate=metadata.sample_rate.value,
             channel=metadata.channel.value,
+            vad_sensitivity=metadata.vad_sensitivity,
         )
 
     async def _async_process_azure_stt(
