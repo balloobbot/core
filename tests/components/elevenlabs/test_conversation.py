@@ -217,7 +217,7 @@ class MockAudio:
 class MockTool(llm.Tool):
     """Tool of the caller of a session."""
 
-    name = "test_tool"
+    name = "test__tool"
     description = "Test tool"
     parameters = probatio.Schema(
         {
@@ -460,7 +460,7 @@ async def test_live_session(
     assert "language" not in override["agent"]
     prompt = override["agent"]["prompt"]
     assert "llm" not in prompt
-    assert prompt["tool_ids"] == ["tool_hang_up_1"]
+    assert prompt["tool_ids"] == ["tool_conversation__hang_up_1"]
     assert prompt["prompt"].startswith("You are a test.")
     assert "Be brief." in prompt["prompt"]
     assert conversation.LIVE_SESSION_PROMPT in prompt["prompt"]
@@ -469,13 +469,16 @@ async def test_live_session(
     request = mock_client.conversational_ai.tools.create.await_args.kwargs["request"]
     assert request.tool_config.model_dump(exclude_none=True) == {
         "type": "client",
-        "name": "hang_up",
+        "name": "conversation__hang_up",
         "description": conversation.LiveHangUpTool.description,
         "expects_response": True,
         "response_timeout_secs": 60,
     }
     assert hass_storage[tools_storage_key("entry_1")]["data"] == {
-        "hang_up": {"id": "tool_hang_up_1", "hash": request_hash(request)}
+        "conversation__hang_up": {
+            "id": "tool_conversation__hang_up_1",
+            "hash": request_hash(request),
+        }
     }
 
     # The agent says the start message first
@@ -526,7 +529,7 @@ async def test_live_session(
     mock_websocket.agent_audio(b"bye", 6)
     mock_websocket.agent_response("Goodbye!")
     with patch("homeassistant.components.elevenlabs.conversation.LIVE_QUIET_TIME", 0.2):
-        mock_websocket.tool_call("hang_up", {})
+        mock_websocket.tool_call("conversation__hang_up", {})
         await _wait_for(lambda: audio.hung_up)
         # The session waits for the speech from before the tool call
         assert not task.done()
@@ -545,7 +548,7 @@ async def test_live_session(
         ("assistant", "Okay."),
         ("user", "Goodbye."),
         ("assistant", "Goodbye!"),
-        ("assistant", ["hang_up"]),
+        ("assistant", ["conversation__hang_up"]),
         ("tool_result", {"success": True}),
     ]
 
@@ -596,7 +599,7 @@ async def test_options(
         call.kwargs["request"].tool_config.name
         for call in mock_client.conversational_ai.tools.create.await_args_list
     ]
-    assert "hang_up" in created
+    assert "conversation__hang_up" in created
     assert "homeassistant__GetLiveContext" in created
     assert len(agent["prompt"]["tool_ids"]) == len(created)
 
@@ -628,7 +631,10 @@ async def test_tool_call(
         call.kwargs["request"].tool_config
         for call in mock_client.conversational_ai.tools.create.await_args_list
     ]
-    assert [request.name for request in requests] == ["hang_up", "test_tool"]
+    assert [request.name for request in requests] == [
+        "conversation__hang_up",
+        "test__tool",
+    ]
     assert requests[1].model_dump(exclude_none=True)["parameters"] == {
         "type": "object",
         "description": "",
@@ -639,12 +645,12 @@ async def test_tool_call(
         "required": ["name"],
     }
     prompt = mock_websocket.sent[0]["conversation_config_override"]["agent"]["prompt"]
-    assert prompt["tool_ids"] == ["tool_hang_up_1", "tool_test_tool_2"]
+    assert prompt["tool_ids"] == ["tool_conversation__hang_up_1", "tool_test__tool_2"]
     assert "You talk to a visitor." in prompt["prompt"]
 
     mock_websocket.agent_start()
     mock_websocket.user_transcript("Who is it?")
-    mock_websocket.tool_call("test_tool", {"name": "door", "count": 2})
+    mock_websocket.tool_call("test__tool", {"name": "door", "count": 2})
     await _wait_for(tool.called.is_set)
 
     # The tool runs. The session still answers the agent
@@ -657,7 +663,7 @@ async def test_tool_call(
     assert mock_websocket.sent_of_type("client_tool_result") == [
         {
             "type": "client_tool_result",
-            "tool_call_id": "call_test_tool",
+            "tool_call_id": "call_test__tool",
             "result": '{"data":{"args":{"name":"door","count":2}},"error":false}',
             "is_error": False,
         }
@@ -667,7 +673,7 @@ async def test_tool_call(
     await _wait_for(lambda: len(chat_log.content) == 5)
     assert _contents(chat_log) == [
         ("user", "Who is it?"),
-        ("assistant", ["test_tool"]),
+        ("assistant", ["test__tool"]),
         ("tool_result", {"args": {"name": "door", "count": 2}}),
         ("assistant", "It is the mail."),
     ]
@@ -703,7 +709,7 @@ async def test_tools_are_reused(
     assert tools.create.await_count == 1
     # A conversation can only select tools of its agent
     assert update_agent.await_count == 1
-    assert attached_tool_ids() == ["tool_hang_up_1"]
+    assert attached_tool_ids() == ["tool_conversation__hang_up_1"]
 
     # The same tool: no request
     await hold_session()
@@ -711,22 +717,24 @@ async def test_tools_are_reused(
     tools.update.assert_not_awaited()
     assert update_agent.await_count == 1
     prompt = mock_websocket.sent[0]["conversation_config_override"]["agent"]["prompt"]
-    assert prompt["tool_ids"] == ["tool_hang_up_1"]
+    assert prompt["tool_ids"] == ["tool_conversation__hang_up_1"]
 
     # The definition changed: the tool keeps its ID
-    stored = hass_storage[tools_storage_key("entry_1")]["data"]["hang_up"]
+    stored = hass_storage[tools_storage_key("entry_1")]["data"]["conversation__hang_up"]
     with patch.object(conversation.LiveHangUpTool, "description", "End the call."):
         await hold_session()
     assert tools.create.await_count == 1
     tools.update.assert_awaited_once()
     assert update_agent.await_count == 1
-    assert tools.update.await_args.args == ("tool_hang_up_1",)
+    assert tools.update.await_args.args == ("tool_conversation__hang_up_1",)
     assert (
         tools.update.await_args.kwargs["request"].tool_config.description
         == "End the call."
     )
-    assert hass_storage[tools_storage_key("entry_1")]["data"]["hang_up"] == {
-        "id": "tool_hang_up_1",
+    assert hass_storage[tools_storage_key("entry_1")]["data"][
+        "conversation__hang_up"
+    ] == {
+        "id": "tool_conversation__hang_up_1",
         "hash": request_hash(tools.update.await_args.kwargs["request"]),
     }
     assert stored["hash"] != request_hash(tools.update.await_args.kwargs["request"])
@@ -736,9 +744,9 @@ async def test_tools_are_reused(
     await hold_session()
     assert tools.create.await_count == 2
     prompt = mock_websocket.sent[0]["conversation_config_override"]["agent"]["prompt"]
-    assert prompt["tool_ids"] == ["tool_hang_up_2"]
+    assert prompt["tool_ids"] == ["tool_conversation__hang_up_2"]
     assert update_agent.await_count == 2
-    assert attached_tool_ids() == ["tool_hang_up_2"]
+    assert attached_tool_ids() == ["tool_conversation__hang_up_2"]
 
 
 async def test_input_ends(
@@ -830,7 +838,7 @@ async def test_input_ends_during_tool_call(
         ),
     )
     mock_websocket.agent_start()
-    mock_websocket.tool_call("test_tool", {"name": "door"})
+    mock_websocket.tool_call("test__tool", {"name": "door"})
     await _wait_for(tool.called.is_set)
 
     audio.end_input()
@@ -840,7 +848,7 @@ async def test_input_ends_during_tool_call(
     tool.finish.set()
     await task
     assert _contents(chat_log) == [
-        ("assistant", ["test_tool"]),
+        ("assistant", ["test__tool"]),
         ("tool_result", {"args": {"name": "door"}}),
     ]
     # Nobody hung up, so the agent gets the result
@@ -865,7 +873,7 @@ async def test_hang_up_during_tool_call(
         ),
     )
     mock_websocket.agent_start()
-    mock_websocket.tool_call("test_tool", {"name": "door"})
+    mock_websocket.tool_call("test__tool", {"name": "door"})
     await _wait_for(tool.called.is_set)
 
     audio.async_hang_up()
@@ -875,7 +883,7 @@ async def test_hang_up_during_tool_call(
     tool.finish.set()
     await task
     assert _contents(chat_log) == [
-        ("assistant", ["test_tool"]),
+        ("assistant", ["test__tool"]),
         ("tool_result", {"args": {"name": "door"}}),
     ]
     assert not mock_websocket.sent_of_type("client_tool_result")
@@ -897,7 +905,7 @@ async def test_input_ends_tool_does_not_finish(
         ),
     )
     mock_websocket.agent_start()
-    mock_websocket.tool_call("test_tool", {"name": "door"})
+    mock_websocket.tool_call("test__tool", {"name": "door"})
     await _wait_for(tool.called.is_set)
 
     with patch(
@@ -976,7 +984,7 @@ async def test_cancel(
     )
     mock_websocket.agent_start()
     mock_websocket.agent_audio(b"one", 1)
-    mock_websocket.tool_call("test_tool", {"name": "door"})
+    mock_websocket.tool_call("test__tool", {"name": "door"})
     await _wait_for(tool.called.is_set)
     mock_websocket.agent_response("One moment.")
     mock_websocket.agent_send({"type": "ping", "ping_event": {"event_id": 1}})
