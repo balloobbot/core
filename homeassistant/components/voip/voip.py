@@ -82,8 +82,7 @@ def make_protocol(
     if (protocol := voip_device.protocol) is None:
         raise ValueError("VoIP satellite not found")
 
-    protocol._rtp_input.opus_payload_type = call_info.opus_payload_type  # noqa: SLF001
-    protocol._rtp_output.opus_payload_type = call_info.opus_payload_type  # noqa: SLF001
+    protocol.opus_payload_type = call_info.opus_payload_type
 
     protocol.call_info = call_info
     protocol.rtcp_state = rtcp_state
