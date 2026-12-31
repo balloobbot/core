@@ -107,7 +107,7 @@ class MockAudioInput:
 class WeatherTool(llm.Tool):
     """Tool of the caller of a live session."""
 
-    name = "get_weather"
+    name = "test__get_weather"
     description = "Get the weather"
     parameters = probatio.Schema({probatio.Required("location"): str})
     integration = "test"
@@ -465,7 +465,7 @@ async def test_speech_in_both_directions(
     assert conversation.LIVE_SESSION_PROMPT in instructions
     assert "The user is at the front door." in instructions
     tools = config.pop("tools")
-    assert "hang_up" in [tool["name"] for tool in tools]
+    assert "conversation__hang_up" in [tool["name"] for tool in tools]
     assert len(tools) > 1
     assert config == {
         "type": "realtime",
@@ -573,7 +573,7 @@ async def test_start_message(
     mock_connection.response.create.assert_awaited_once_with()
     # Without selected LLM APIs, the model can still hang up
     config = mock_connection.session.update.call_args.kwargs["session"]
-    assert [tool["name"] for tool in config["tools"]] == ["hang_up"]
+    assert [tool["name"] for tool in config["tools"]] == ["conversation__hang_up"]
     assert config["audio"]["output"]["voice"] == "cedar"
     audio_output.async_write.assert_called_once_with(b"hello")
     assert _chat_log_content(chat_log) == [
@@ -888,7 +888,9 @@ async def test_tool_call(
         _response_created("resp_1"),
         _response_done(
             "resp_1",
-            _function_call("item_1", "call_1", "get_weather", '{"location":"Paris"}'),
+            _function_call(
+                "item_1", "call_1", "test__get_weather", '{"location":"Paris"}'
+            ),
         ),
     )
     await _async_wait_for(lambda: mock_connection.response.create.await_count == 1)
@@ -904,8 +906,8 @@ async def test_tool_call(
 
     config = mock_connection.session.update.call_args.kwargs["session"]
     tool_names = [tool["name"] for tool in config["tools"]]
-    assert "hang_up" in tool_names
-    assert "get_weather" in tool_names
+    assert "conversation__hang_up" in tool_names
+    assert "test__get_weather" in tool_names
     # The tools of the LLM API that the user selected
     assert len(tool_names) > 2
     assert "You answer the door." in config["instructions"]
@@ -919,8 +921,8 @@ async def test_tool_call(
     mock_connection.response.create.assert_awaited_once_with()
     assert _chat_log_content(chat_log) == [
         ("user", "What is the weather in Paris?"),
-        ("tool_calls", [("get_weather", {"location": "Paris"})]),
-        ("tool_result", "get_weather", {"weather": "sunny"}),
+        ("tool_calls", [("test__get_weather", {"location": "Paris"})]),
+        ("tool_result", "test__get_weather", {"weather": "sunny"}),
         ("assistant", "It is sunny in Paris."),
     ]
     assert chat_log.content[-1].agent_id == AGENT_ID
@@ -953,7 +955,9 @@ async def test_user_speaks_during_tool_call(
         _response_created("resp_1"),
         _response_done(
             "resp_1",
-            _function_call("item_1", "call_1", "get_weather", '{"location":"Paris"}'),
+            _function_call(
+                "item_1", "call_1", "test__get_weather", '{"location":"Paris"}'
+            ),
         ),
     )
     await tool.called.wait()
@@ -976,8 +980,8 @@ async def test_user_speaks_during_tool_call(
     mock_connection.response.create.assert_not_called()
     assert _chat_log_content(chat_log) == [
         ("user", "What is the weather in Paris?"),
-        ("tool_calls", [("get_weather", {"location": "Paris"})]),
-        ("tool_result", "get_weather", {"weather": "sunny"}),
+        ("tool_calls", [("test__get_weather", {"location": "Paris"})]),
+        ("tool_result", "test__get_weather", {"weather": "sunny"}),
         ("user", "Hello?"),
         ("assistant", "It is sunny in Paris."),
     ]
@@ -1060,7 +1064,7 @@ async def test_hang_up_after_goodbye(
         _response_done(
             "resp_1",
             _message("item_1", "Goodbye!"),
-            _function_call("item_2", "call_1", "hang_up", "{}"),
+            _function_call("item_2", "call_1", "conversation__hang_up", "{}"),
         ),
     )
     # The hang-up ends the audio of the user, which ends the session
@@ -1081,8 +1085,8 @@ async def test_hang_up_after_goodbye(
     assert _chat_log_content(chat_log) == [
         ("user", "Bye."),
         ("assistant", "Goodbye!"),
-        ("tool_calls", [("hang_up", {})]),
-        ("tool_result", "hang_up", {"success": True}),
+        ("tool_calls", [("conversation__hang_up", {})]),
+        ("tool_result", "conversation__hang_up", {"success": True}),
     ]
 
 
@@ -1093,12 +1097,12 @@ async def test_hang_up_after_goodbye(
         (
             (
                 _message("item_1", "It is 10."),
-                _function_call("item_2", "call_1", "hang_up", "{}"),
+                _function_call("item_2", "call_1", "conversation__hang_up", "{}"),
             ),
             0,
         ),
         # The model says its last words after the result
-        ((_function_call("item_1", "call_1", "hang_up", "{}"),), 1),
+        ((_function_call("item_1", "call_1", "conversation__hang_up", "{}"),), 1),
     ],
 )
 @pytest.mark.usefixtures("mock_init_live_component", "mock_connect")
@@ -1155,7 +1159,9 @@ async def test_hang_up_without_speech(
         _committed("user_1"),
         _user_transcript("user_1", "Bye."),
         _response_created("resp_1"),
-        _response_done("resp_1", _function_call("item_1", "call_1", "hang_up", "{}")),
+        _response_done(
+            "resp_1", _function_call("item_1", "call_1", "conversation__hang_up", "{}")
+        ),
     )
     await task
 
@@ -1166,8 +1172,8 @@ async def test_hang_up_without_speech(
     mock_connection.response.create.assert_awaited_once_with()
     assert _chat_log_content(chat_log) == [
         ("user", "Bye."),
-        ("tool_calls", [("hang_up", {})]),
-        ("tool_result", "hang_up", {"success": True}),
+        ("tool_calls", [("conversation__hang_up", {})]),
+        ("tool_result", "conversation__hang_up", {"success": True}),
     ]
 
 
@@ -1243,7 +1249,7 @@ async def test_input_ends_before_user_transcript(
         _response_done(
             "resp_1",
             _message("item_1", "Why did the chicken cross the road?"),
-            _function_call("item_2", "call_1", "hang_up", "{}"),
+            _function_call("item_2", "call_1", "conversation__hang_up", "{}"),
         ),
     )
     await mock_connection.async_wait_received()
@@ -1284,7 +1290,9 @@ async def test_input_ends_during_tool_call(
         _response_created("resp_1"),
         _response_done(
             "resp_1",
-            _function_call("item_1", "call_1", "get_weather", '{"location":"Paris"}'),
+            _function_call(
+                "item_1", "call_1", "test__get_weather", '{"location":"Paris"}'
+            ),
         ),
     )
     await tool.called.wait()
@@ -1299,8 +1307,8 @@ async def test_input_ends_during_tool_call(
     mock_connection.response.create.assert_not_called()
     assert _chat_log_content(chat_log) == [
         ("user", "What is the weather in Paris?"),
-        ("tool_calls", [("get_weather", {"location": "Paris"})]),
-        ("tool_result", "get_weather", {"weather": "sunny"}),
+        ("tool_calls", [("test__get_weather", {"location": "Paris"})]),
+        ("tool_result", "test__get_weather", {"weather": "sunny"}),
     ]
 
 
@@ -1520,7 +1528,9 @@ async def test_cancel_during_tool_call(
         _response_created("resp_1"),
         _response_done(
             "resp_1",
-            _function_call("item_1", "call_1", "get_weather", '{"location":"Paris"}'),
+            _function_call(
+                "item_1", "call_1", "test__get_weather", '{"location":"Paris"}'
+            ),
         ),
         _committed("user_2"),
         _user_transcript("user_2", "Never mind."),
@@ -1538,8 +1548,8 @@ async def test_cancel_during_tool_call(
     # Each tool call has a result, and the chat log has all that was said
     assert _chat_log_content(chat_log) == [
         ("user", "What is the weather in Paris?"),
-        ("tool_calls", [("get_weather", {"location": "Paris"})]),
-        ("tool_result", "get_weather", {"error": "The session ended"}),
+        ("tool_calls", [("test__get_weather", {"location": "Paris"})]),
+        ("tool_result", "test__get_weather", {"error": "The session ended"}),
         ("user", "Never mind."),
     ]
 
