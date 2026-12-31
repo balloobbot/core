@@ -2,8 +2,9 @@
 
 from openai import AsyncOpenAI, AuthenticationError, OpenAIError
 
-# The client imports its realtime resource lazily on first use, which would
-# happen inside the event loop. Import it with the integration.
+# The client imports its chat and realtime resources lazily on first use,
+# which would happen inside the event loop. Import them with the integration.
+from openai.resources.chat import AsyncChat  # noqa: F401
 from openai.resources.realtime import AsyncRealtime  # noqa: F401
 from python_open_router import (
     OpenRouterAuthenticationError,

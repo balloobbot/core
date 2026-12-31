@@ -54,11 +54,11 @@ async def test_default_llm_api(hass: HomeAssistant) -> None:
     # The entities that are exposed to Assist
     assert llm_context.assistant == "conversation"
     instance = await llm_api.async_get_api_instance(llm_context)
-    assert [tool.name for tool in instance.tools] == ["hang_up"]
+    assert [tool.name for tool in instance.tools] == ["conversation__hang_up"]
     assert "live voice call" in instance.api_prompt
 
     result = await instance.async_call_tool(
-        llm.ToolInput(tool_name="hang_up", tool_args={})
+        llm.ToolInput(tool_name="conversation__hang_up", tool_args={})
     )
     assert result.data == {"success": True}
     audio_output.async_hang_up.assert_called_once_with()
@@ -68,7 +68,7 @@ async def test_llm_api_of_caller(hass: HomeAssistant) -> None:
     """Test a caller gives its own tools next to the tool to hang up."""
 
     class SnapshotTool(llm.Tool):
-        name = "snapshot"
+        name = "test__snapshot"
         description = "Look at the camera"
         parameters = probatio.Schema({})
         integration = "test"
@@ -93,7 +93,10 @@ async def test_llm_api_of_caller(hass: HomeAssistant) -> None:
 
     assert session.get_llm_api(hass) is caller_api
     instance = await caller_api.async_get_api_instance(session.as_llm_context("test"))
-    assert [tool.name for tool in instance.tools] == ["hang_up", "snapshot"]
+    assert [tool.name for tool in instance.tools] == [
+        "conversation__hang_up",
+        "test__snapshot",
+    ]
 
 
 @pytest.mark.usefixtures("init_live_agent")
