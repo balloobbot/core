@@ -80,7 +80,7 @@ class MockAudioInput:
 class WeatherTool(llm.Tool):
     """Tool of the caller of a live session."""
 
-    name = "get_weather"
+    name = "test__get_weather"
     description = "Get the weather"
     parameters = probatio.Schema({probatio.Required("location"): str})
     integration = "test"
@@ -116,10 +116,17 @@ def mock_stt_subentry_data(request: pytest.FixtureRequest) -> dict[str, Any]:
 
 
 @pytest.fixture
+def mock_tts_subentry_data(request: pytest.FixtureRequest) -> dict[str, Any]:
+    """Mock text-to-speech subentry data."""
+    return getattr(request, "param", RECOMMENDED_TTS_OPTIONS)
+
+
+@pytest.fixture
 def mock_config_entry(
     hass: HomeAssistant,
     mock_conversation_subentry_data: dict[str, Any],
     mock_stt_subentry_data: dict[str, Any],
+    mock_tts_subentry_data: dict[str, Any],
 ) -> MockConfigEntry:
     """Mock a config entry."""
     entry = MockConfigEntry(
@@ -129,7 +136,7 @@ def mock_config_entry(
             "api_key": "bla",
         },
         version=2,
-        minor_version=8,
+        minor_version=10,
         subentries_data=[
             ConfigSubentryData(
                 data=mock_conversation_subentry_data,
@@ -156,7 +163,7 @@ def mock_config_entry(
                 unique_id=None,
             ),
             ConfigSubentryData(
-                data=RECOMMENDED_TTS_OPTIONS,
+                data=mock_tts_subentry_data,
                 subentry_type="tts",
                 title=DEFAULT_TTS_NAME,
                 unique_id=None,
@@ -176,20 +183,6 @@ async def mock_config_entry_with_assist(
         mock_config_entry,
         next(iter(mock_config_entry.subentries.values())),
         data={CONF_LLM_HASS_API: llm.LLM_API_ASSIST},
-    )
-    await hass.async_block_till_done()
-    return mock_config_entry
-
-
-@pytest.fixture
-async def mock_config_entry_with_reasoning_model(
-    hass: HomeAssistant, mock_config_entry: MockConfigEntry
-) -> MockConfigEntry:
-    """Mock a config entry with assist."""
-    hass.config_entries.async_update_subentry(
-        mock_config_entry,
-        next(iter(mock_config_entry.subentries.values())),
-        data={CONF_LLM_HASS_API: llm.LLM_API_ASSIST, CONF_CHAT_MODEL: "gpt-5-mini"},
     )
     await hass.async_block_till_done()
     return mock_config_entry
@@ -331,36 +324,10 @@ def mock_create_transcription() -> Generator[AsyncMock]:
 
 
 @pytest.fixture
-def mock_create_speech() -> Generator[MagicMock]:
-    """Mock stream response."""
-
-    class AsyncIterBytesHelper:
-        def __init__(self, chunks) -> None:
-            self.chunks = chunks
-            self.index = 0
-
-        def __aiter__(self):
-            return self
-
-        async def __anext__(self):
-            if self.index >= len(self.chunks):
-                raise StopAsyncIteration
-            chunk = self.chunks[self.index]
-            self.index += 1
-            return chunk
-
-    mock_response = MagicMock()
-    mock_cm = AsyncMock()
-    mock_cm.__aenter__.return_value = mock_response
-    mock_create = MagicMock(side_effect=lambda **kwargs: mock_cm)
-    with patch(
-        "openai.resources.audio.speech.async_to_custom_streamed_response_wrapper",
-        return_value=mock_create,
-    ):
-        mock_response.iter_bytes.side_effect = lambda **kwargs: AsyncIterBytesHelper(
-            mock_create.return_value
-        )
-        yield mock_create
+def mock_realtime_connect() -> Generator[MagicMock]:
+    """Mock the OpenAI Realtime connection."""
+    with patch("openai.resources.realtime.AsyncRealtime.connect") as mock_connect:
+        yield mock_connect
 
 
 @pytest.fixture

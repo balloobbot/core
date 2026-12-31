@@ -28,15 +28,12 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import chat_session
 
 from . import API_ERROR_500
+from .conftest import MockLiveSession
 from .test_conversation_live import (
     GENERATION_COMPLETE,
     INPUT_FORMAT,
     TURN_COMPLETE,
-    MockLiveSession,
     _speech,
-    mock_init_live_component,  # noqa: F401
-    mock_live_connect,  # noqa: F401
-    mock_live_session,  # noqa: F401
 )
 
 AGENT_ID = "conversation.google_ai_live"
@@ -56,7 +53,7 @@ async def test_supported_features(hass: HomeAssistant) -> None:
 @pytest.mark.usefixtures("mock_init_live_component")
 async def test_live_session_config(
     hass: HomeAssistant,
-    mock_live_connect: MagicMock,  # noqa: F811
+    mock_live_connect: MagicMock,
 ) -> None:
     """Test the configuration of the connection of a live session."""
 
@@ -100,14 +97,14 @@ async def test_live_session_config(
         for declaration in tool.function_declarations
     ]
     assert "intent__HassTurnOn" in tool_names
-    assert tool_names[-1] == "hang_up"
+    assert tool_names[-1] == "conversation__hang_up"
 
 
 @pytest.mark.parametrize(("hung_up", "returned"), [(False, True), (True, False)])
 @pytest.mark.usefixtures("mock_init_live_component", "mock_live_connect")
 async def test_live_session_end(
     hass: HomeAssistant,
-    mock_live_session: MockLiveSession,  # noqa: F811
+    mock_live_session: MockLiveSession,
     hung_up: bool,
     returned: bool,
 ) -> None:
@@ -154,7 +151,7 @@ async def test_live_session_end(
 @pytest.mark.usefixtures("mock_init_live_component", "mock_live_connect")
 async def test_live_session_send_error(
     hass: HomeAssistant,
-    mock_live_session: MockLiveSession,  # noqa: F811
+    mock_live_session: MockLiveSession,
 ) -> None:
     """Test that a live session fails when the audio of the user cannot be sent."""
     mock_live_session.send_realtime_input.side_effect = API_ERROR_500
@@ -188,8 +185,8 @@ async def test_live_session_send_error(
 @pytest.mark.usefixtures("mock_init_live_component")
 async def test_live_session_earlier_chat_log(
     hass: HomeAssistant,
-    mock_live_connect: MagicMock,  # noqa: F811
-    mock_live_session: MockLiveSession,  # noqa: F811
+    mock_live_connect: MagicMock,
+    mock_live_session: MockLiveSession,
 ) -> None:
     """Test that the system prompt has the chat log of earlier sessions."""
     input_ended = asyncio.Event()
@@ -240,7 +237,7 @@ async def test_live_session_earlier_chat_log(
 @pytest.mark.usefixtures("mock_init_live_component", "mock_live_connect")
 async def test_live_session_system_message(
     hass: HomeAssistant,
-    mock_live_session: MockLiveSession,  # noqa: F811
+    mock_live_session: MockLiveSession,
 ) -> None:
     """Test that a live session gives a system message to the model."""
     input_ended = asyncio.Event()
@@ -291,7 +288,7 @@ async def test_live_session_system_message(
 @pytest.mark.usefixtures("mock_init_live_component", "mock_live_connect")
 async def test_live_session_lead_in(
     hass: HomeAssistant,
-    mock_live_session: MockLiveSession,  # noqa: F811
+    mock_live_session: MockLiveSession,
 ) -> None:
     """Test that a live session sends soft noise before the audio of the user."""
 
@@ -339,7 +336,7 @@ async def test_live_session_lead_in(
 @pytest.mark.usefixtures("mock_init_live_component", "mock_live_connect")
 async def test_live_session_hang_up_result(
     hass: HomeAssistant,
-    mock_live_session: MockLiveSession,  # noqa: F811
+    mock_live_session: MockLiveSession,
     spoke: bool,
     results_sent: int,
 ) -> None:
@@ -353,7 +350,9 @@ async def test_live_session_hang_up_result(
     step = [
         LiveServerMessage(
             tool_call=LiveServerToolCall(
-                function_calls=[FunctionCall(id="call-1", name="hang_up", args={})]
+                function_calls=[
+                    FunctionCall(id="call-1", name="conversation__hang_up", args={})
+                ]
             )
         ),
         TURN_COMPLETE,
@@ -398,7 +397,7 @@ async def test_live_session_hang_up_result(
 @pytest.mark.usefixtures("mock_init_live_component", "mock_live_connect")
 async def test_live_session_message_without_audio(
     hass: HomeAssistant,
-    mock_live_session: MockLiveSession,  # noqa: F811
+    mock_live_session: MockLiveSession,
 ) -> None:
     """Test that the model says again a message that it gave without audio."""
     text_only = LiveServerMessage(
@@ -464,7 +463,7 @@ async def test_live_session_message_without_audio(
 @pytest.mark.usefixtures("mock_init_live_component", "mock_live_connect")
 async def test_live_session_speaks_after_hang_up_result(
     hass: HomeAssistant,
-    mock_live_session: MockLiveSession,  # noqa: F811
+    mock_live_session: MockLiveSession,
 ) -> None:
     """Test that the session waits for the model to speak after a silent hang up."""
     audio_output = Mock(hung_up=False)
@@ -481,7 +480,9 @@ async def test_live_session_speaks_after_hang_up_result(
         [
             LiveServerMessage(
                 tool_call=LiveServerToolCall(
-                    function_calls=[FunctionCall(id="call-1", name="hang_up", args={})]
+                    function_calls=[
+                        FunctionCall(id="call-1", name="conversation__hang_up", args={})
+                    ]
                 )
             ),
             *wait,
