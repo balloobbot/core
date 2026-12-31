@@ -46,10 +46,11 @@ LIVE_ASK_QUESTION_PROMPT = (
     "You called the user to ask one question for an automation. "
     "Ask the question and listen to the answer. "
     "The automation gets the answer and acts on it. "
-    "Do not act on the answer yourself: in this call, hang_up is the only tool "
-    "that you can call. Do not start another subject. "
+    "Do not act on the answer yourself: in this call, conversation__hang_up is the "
+    "only tool that you can call. Do not start another subject. "
     "When the user has answered, thank the user in a few words and then call "
-    "the hang_up tool. The user does not have to say goodbye in this call."
+    "the conversation__hang_up tool. The user does not have to say goodbye in "
+    "this call."
 )
 
 
