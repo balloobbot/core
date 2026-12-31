@@ -42,7 +42,7 @@ class LiveAudioOutput(Protocol):
 class LiveHangUpTool(llm.Tool):
     """Tool that lets a model end a live session."""
 
-    name = "hang_up"
+    name = "conversation__hang_up"
     description = "End the voice call. Speak your last words before you call it."
     parameters = probatio.Schema({})
     integration = DOMAIN

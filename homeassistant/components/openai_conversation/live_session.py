@@ -77,8 +77,8 @@ BACKEND_INSTRUCTIONS = (
     "You work behind a voice model that speaks with the user in this call. "
     "The voice model gives you the requests that need your tools. It says your "
     "answer to the user in its own words: answer with the facts in one or two "
-    "short sentences. The voice model says goodbye itself: after the hang_up "
-    "tool, answer with an empty message."
+    "short sentences. The voice model says goodbye itself: after the "
+    "conversation__hang_up tool, answer with an empty message."
 )
 
 # The default of the API is medium, which makes a tool call slower

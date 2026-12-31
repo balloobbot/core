@@ -393,7 +393,7 @@ async def test_speech_in_both_directions(
     assert instructions.startswith("You are a voice assistant for Home Assistant.")
     assert "You are in a live voice call with the user." in instructions
     assert (
-        "- hang_up: End the voice call. Speak your last words before you call it."
+        "- conversation__hang_up: End the voice call. Speak your last words before you call it."
         in instructions
     )
     assert instructions.endswith("\n\nThe user is at the front door.")
@@ -406,7 +406,7 @@ async def test_speech_in_both_directions(
     assert "The user is at the front door." in backend_instructions
     assert backend_instructions.endswith(BACKEND_INSTRUCTIONS)
     tools = backend.pop("tools")
-    assert "hang_up" in [tool["name"] for tool in tools]
+    assert "conversation__hang_up" in [tool["name"] for tool in tools]
     assert len(tools) > 1
     assert config == {
         "model": LIVE_MODEL,
@@ -616,8 +616,8 @@ async def test_tool_call(
         _user_transcript(" in Paris and London?"),
         _audio(SPEECH),
         _transcript(" Let me check."),
-        _function_call("call_1", "get_weather", '{"location":"Paris"}'),
-        _function_call("call_2", "get_weather", '{"location":"London"}'),
+        _function_call("call_1", "test__get_weather", '{"location":"Paris"}'),
+        _function_call("call_2", "test__get_weather", '{"location":"London"}'),
     )
     await mock_connection.async_wait_received()
     # The response of the backend model can have more tool calls
@@ -637,10 +637,13 @@ async def test_tool_call(
 
     config = _session_config(mock_connection)
     backend = config["delegation"]["responses"]
-    assert [spec["name"] for spec in backend["tools"]] == ["hang_up", "get_weather"]
+    assert [spec["name"] for spec in backend["tools"]] == [
+        "conversation__hang_up",
+        "test__get_weather",
+    ]
     assert backend["tools"][1] == {
         "type": "function",
-        "name": "get_weather",
+        "name": "test__get_weather",
         "description": "Get the weather",
         "parameters": {
             "type": "object",
@@ -652,7 +655,7 @@ async def test_tool_call(
     }
     assert "You answer the door." in backend["instructions"]
     assert "You answer the door." not in config["instructions"]
-    assert "- get_weather: Get the weather" in config["instructions"]
+    assert "- test__get_weather: Get the weather" in config["instructions"]
     assert mock_connection.response.item.create.await_args_list == [
         call(
             item={
@@ -672,12 +675,12 @@ async def test_tool_call(
         (
             "tool_calls",
             [
-                ("get_weather", {"location": "Paris"}),
-                ("get_weather", {"location": "London"}),
+                ("test__get_weather", {"location": "Paris"}),
+                ("test__get_weather", {"location": "London"}),
             ],
         ),
-        ("tool_result", "get_weather", {"weather": "sunny"}),
-        ("tool_result", "get_weather", {"weather": "sunny"}),
+        ("tool_result", "test__get_weather", {"weather": "sunny"}),
+        ("tool_result", "test__get_weather", {"weather": "sunny"}),
         ("assistant", "Both are sunny."),
     ]
 
@@ -713,7 +716,7 @@ async def test_speech_before_tool_call(
         _user_transcript(" What is the weather"),
         _user_transcript(" in Paris right now"),
         _delegation_created(),
-        _function_call("call_1", "get_weather", '{"location":"Paris"}'),
+        _function_call("call_1", "test__get_weather", '{"location":"Paris"}'),
         _audio(SPEECH),
         _transcript(" Let me"),
         _response_completed(),
@@ -738,8 +741,8 @@ async def test_speech_before_tool_call(
     assert _chat_log_content(chat_log) == [
         ("user", "What is the weather in Paris right now"),
         ("assistant", "Let me check that real quick."),
-        ("tool_calls", [("get_weather", {"location": "Paris"})]),
-        ("tool_result", "get_weather", {"weather": "sunny"}),
+        ("tool_calls", [("test__get_weather", {"location": "Paris"})]),
+        ("tool_result", "test__get_weather", {"weather": "sunny"}),
         ("assistant", "It's sunny in Paris right now."),
     ]
 
@@ -784,7 +787,7 @@ async def test_speech_after_tool_call(
     mock_connection.receive(
         _user_transcript(" What is the weather in Paris?"),
         _transcript(" Let me check"),
-        _function_call("call_1", "get_weather", '{"location":"Paris"}'),
+        _function_call("call_1", "test__get_weather", '{"location":"Paris"}'),
         _response_completed(),
     )
     await _async_wait_for(lambda: mock_connection.response.create.await_count == 1)
@@ -796,8 +799,8 @@ async def test_speech_after_tool_call(
     assert _chat_log_content(chat_log) == [
         ("user", "What is the weather in Paris?"),
         ("assistant", before_tool_call),
-        ("tool_calls", [("get_weather", {"location": "Paris"})]),
-        ("tool_result", "get_weather", {"weather": "sunny"}),
+        ("tool_calls", [("test__get_weather", {"location": "Paris"})]),
+        ("tool_result", "test__get_weather", {"weather": "sunny"}),
         ("assistant", after_tool_result),
     ]
 
@@ -818,7 +821,7 @@ async def test_speech_long_after_tool_call(
         mock_connection.receive(
             _user_transcript(" What is the weather in Paris?"),
             _transcript(" One moment"),
-            _function_call("call_1", "get_weather", '{"location":"Paris"}'),
+            _function_call("call_1", "test__get_weather", '{"location":"Paris"}'),
             _response_completed(),
         )
         await _async_wait_for(lambda: mock_connection.response.create.await_count == 1)
@@ -832,8 +835,8 @@ async def test_speech_long_after_tool_call(
     assert _chat_log_content(chat_log) == [
         ("user", "What is the weather in Paris?"),
         ("assistant", "One moment"),
-        ("tool_calls", [("get_weather", {"location": "Paris"})]),
-        ("tool_result", "get_weather", {"weather": "sunny"}),
+        ("tool_calls", [("test__get_weather", {"location": "Paris"})]),
+        ("tool_result", "test__get_weather", {"weather": "sunny"}),
         ("assistant", "Still working on it."),
     ]
 
@@ -861,7 +864,7 @@ async def test_user_speaks_during_tool_call(
     task = hass.async_create_task(conversation.async_converse_live(hass, live_session))
     mock_connection.receive(
         _user_transcript(" What is the weather in Paris?"),
-        _function_call("call_1", "get_weather", '{"location":"Paris"}'),
+        _function_call("call_1", "test__get_weather", '{"location":"Paris"}'),
         _response_completed(),
     )
     await tool.called.wait()
@@ -889,8 +892,8 @@ async def test_user_speaks_during_tool_call(
     mock_connection.response.create.assert_awaited_once_with()
     assert _chat_log_content(chat_log) == [
         ("user", "What is the weather in Paris?"),
-        ("tool_calls", [("get_weather", {"location": "Paris"})]),
-        ("tool_result", "get_weather", {"weather": "sunny"}),
+        ("tool_calls", [("test__get_weather", {"location": "Paris"})]),
+        ("tool_result", "test__get_weather", {"weather": "sunny"}),
         ("user", "Hello?"),
         ("assistant", "It is sunny in Paris."),
     ]
@@ -908,7 +911,7 @@ async def test_backend_response_failed(
     """Test the tools of a response that failed are not called."""
     task = hass.async_create_task(conversation.async_converse_live(hass, live_session))
     mock_connection.receive(
-        _function_call("call_1", "hang_up", "{}"),
+        _function_call("call_1", "conversation__hang_up", "{}"),
         _backend({"type": "response.failed", "response": {"id": "resp_1"}}),
         _response_completed(),
     )
@@ -1249,7 +1252,7 @@ async def test_hang_up(
             _user_transcript(" Bye."),
             _audio(SPEECH),
             _transcript(" Sure."),
-            _function_call("call_1", "hang_up", "{}"),
+            _function_call("call_1", "conversation__hang_up", "{}"),
             _response_completed(),
         )
         # The hang-up ends the audio of the user
@@ -1290,8 +1293,8 @@ async def test_hang_up(
     assert _chat_log_content(chat_log) == [
         ("user", "Bye."),
         ("assistant", "Sure."),
-        ("tool_calls", [("hang_up", {})]),
-        ("tool_result", "hang_up", {"success": True}),
+        ("tool_calls", [("conversation__hang_up", {})]),
+        ("tool_result", "conversation__hang_up", {"success": True}),
         ("assistant", "Goodbye."),
     ]
 
@@ -1312,7 +1315,8 @@ async def test_hang_up_time_limit(
             conversation.async_converse_live(hass, live_session)
         )
         mock_connection.receive(
-            _function_call("call_1", "hang_up", "{}"), _response_completed()
+            _function_call("call_1", "conversation__hang_up", "{}"),
+            _response_completed(),
         )
         await task
 
@@ -1343,7 +1347,7 @@ async def test_hang_up_before_input_ends(
         )
         mock_connection.receive(
             _user_transcript(" Bye."),
-            _function_call("call_1", "hang_up", "{}"),
+            _function_call("call_1", "conversation__hang_up", "{}"),
             _response_completed(),
         )
         await _async_wait_for(lambda: mock_connection.response.create.await_count == 1)
@@ -1366,8 +1370,8 @@ async def test_hang_up_before_input_ends(
     mock_connection.response.create.assert_awaited_once_with()
     assert _chat_log_content(chat_log) == [
         ("user", "Bye."),
-        ("tool_calls", [("hang_up", {})]),
-        ("tool_result", "hang_up", {"success": True}),
+        ("tool_calls", [("conversation__hang_up", {})]),
+        ("tool_result", "conversation__hang_up", {"success": True}),
         ("assistant", "Goodbye."),
     ]
 
@@ -1446,7 +1450,7 @@ async def test_input_ends_during_tool_call(
     task = hass.async_create_task(conversation.async_converse_live(hass, live_session))
     mock_connection.receive(
         _user_transcript(" What is the weather in Paris?"),
-        _function_call("call_1", "get_weather", '{"location":"Paris"}'),
+        _function_call("call_1", "test__get_weather", '{"location":"Paris"}'),
         _response_completed(),
     )
     await tool.called.wait()
@@ -1467,8 +1471,8 @@ async def test_input_ends_during_tool_call(
     mock_connection.response.create.assert_not_called()
     assert _chat_log_content(chat_log) == [
         ("user", "What is the weather in Paris?"),
-        ("tool_calls", [("get_weather", {"location": "Paris"})]),
-        ("tool_result", "get_weather", {"weather": "sunny"}),
+        ("tool_calls", [("test__get_weather", {"location": "Paris"})]),
+        ("tool_result", "test__get_weather", {"weather": "sunny"}),
     ]
 
 
@@ -1694,7 +1698,7 @@ async def test_cancel_during_tool_call(
     task = hass.async_create_task(conversation.async_converse_live(hass, live_session))
     mock_connection.receive(
         _user_transcript(" What is the weather in Paris?"),
-        _function_call("call_1", "get_weather", '{"location":"Paris"}'),
+        _function_call("call_1", "test__get_weather", '{"location":"Paris"}'),
         _response_completed(),
         _transcript(" One moment."),
     )
@@ -1711,8 +1715,8 @@ async def test_cancel_during_tool_call(
     # Each tool call has a result, and the chat log has all that was said
     assert _chat_log_content(chat_log) == [
         ("user", "What is the weather in Paris?"),
-        ("tool_calls", [("get_weather", {"location": "Paris"})]),
-        ("tool_result", "get_weather", {"error": "The session ended"}),
+        ("tool_calls", [("test__get_weather", {"location": "Paris"})]),
+        ("tool_result", "test__get_weather", {"error": "The session ended"}),
         ("assistant", "One moment."),
     ]
 
@@ -1740,7 +1744,7 @@ async def test_cancel_after_input_ends(
     task = hass.async_create_task(conversation.async_converse_live(hass, live_session))
     mock_connection.receive(
         _user_transcript(" What is the weather in Paris?"),
-        _function_call("call_1", "get_weather", '{"location":"Paris"}'),
+        _function_call("call_1", "test__get_weather", '{"location":"Paris"}'),
         _response_completed(),
     )
     await tool.called.wait()
@@ -1761,8 +1765,8 @@ async def test_cancel_after_input_ends(
     # Each tool call has a result, and the chat log has all that was said
     assert _chat_log_content(chat_log) == [
         ("user", "What is the weather in Paris?"),
-        ("tool_calls", [("get_weather", {"location": "Paris"})]),
-        ("tool_result", "get_weather", {"error": "The session ended"}),
+        ("tool_calls", [("test__get_weather", {"location": "Paris"})]),
+        ("tool_result", "test__get_weather", {"error": "The session ended"}),
         ("user", "Never mind."),
     ]
 

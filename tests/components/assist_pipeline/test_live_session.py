@@ -124,7 +124,7 @@ async def test_live_session_hang_up(
         session.audio_output.async_write(speech)
 
         result = await chat_log.llm_api.async_call_tool(
-            llm.ToolInput(tool_name="hang_up", tool_args={})
+            llm.ToolInput(tool_name="conversation__hang_up", tool_args={})
         )
         assert result.data == {"success": True}
         more_audio.set()
@@ -137,7 +137,7 @@ async def test_live_session_hang_up(
     heard = await _async_run_live(hass, audio(), events)
 
     assert received == [make_10ms_chunk(b"part1"), make_10ms_chunk(b"part2")]
-    assert tools == ["hang_up"]
+    assert tools == ["conversation__hang_up"]
     assert session_api_ids[0].startswith("live_session_")
     # The speech, at real time between silence
     assert speech in heard
