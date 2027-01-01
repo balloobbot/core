@@ -132,6 +132,10 @@ class SpeechToTextEntity(RestoreEntity):
 
         Processing may start before preparation finishes or without preparation.
         A rejected wake word can leave preparation without a stream.
+
+        Calls can overlap and can have different metadata, for example when two
+        satellites use the same entity. Share only the connection between calls. Keep
+        request state, such as the language, with the audio stream.
         """
 
     async def async_process_audio_stream(

@@ -207,6 +207,72 @@ async def test_prepare_stt_during_verification(
 
 
 @pytest.mark.usefixtures("init_components")
+async def test_prepare_stt_overlaps_a_later_run(
+    hass: HomeAssistant, mock_stt_provider_entity: MockSTTProviderEntity
+) -> None:
+    """Test a rejected run that is still preparing does not affect the next run."""
+    mock_stt_provider_entity._supported_languages = ["en-US", "de-DE"]
+    finish_rejected = asyncio.Event()
+    finish_audio = asyncio.Event()
+    prepared: list[str] = []
+
+    async def prepare(metadata: stt.SpeechMetadata) -> None:
+        if metadata.language == "en-US":
+            await finish_rejected.wait()
+        prepared.append(metadata.language)
+
+    async def audio() -> AsyncGenerator[bytes]:
+        yield WAKE
+        yield WORD
+        await finish_audio.wait()
+        yield COMMAND
+
+    with (
+        patch(
+            "homeassistant.components.voice_support.async_verifies_wake_word",
+            return_value=True,
+        ),
+        patch.object(mock_stt_provider_entity, "async_prepare", side_effect=prepare),
+    ):
+        events = await _async_run_pipeline(
+            hass, _audio_stream(WAKE, TAIL), client=MockClient([(0, rejected())])
+        )
+        assert events[1].type is PipelineEventType.WAKE_WORD_REJECTED
+
+        await assist_pipeline.async_update_pipeline(
+            hass, assist_pipeline.async_get_pipeline(hass), stt_language="de-DE"
+        )
+        run = hass.async_create_task(
+            _async_run_pipeline(
+                hass,
+                audio(),
+                client=MockClient(
+                    [(0, accepted(MS_PER_CHUNK)), (3, speech_ended(3 * MS_PER_CHUNK))]
+                ),
+            )
+        )
+        async with asyncio.timeout(1):
+            while not mock_stt_provider_entity.received:
+                await asyncio.sleep(0)
+            assert prepared == ["de-DE"]
+
+            finish_rejected.set()
+            while len(prepared) < 2:
+                await asyncio.sleep(0)
+            assert prepared == ["de-DE", "en-US"]
+            assert not run.done()
+
+            finish_audio.set()
+            events = await run
+
+    assert events[-1].type is PipelineEventType.RUN_END
+    assert [metadata.language for metadata, _ in mock_stt_provider_entity.calls] == [
+        "de-DE"
+    ]
+    assert b"".join(mock_stt_provider_entity.received) == WORD + COMMAND
+
+
+@pytest.mark.usefixtures("init_components")
 async def test_rejected_ends_the_run(
     hass: HomeAssistant, mock_stt_provider_entity: MockSTTProviderEntity
 ) -> None:
